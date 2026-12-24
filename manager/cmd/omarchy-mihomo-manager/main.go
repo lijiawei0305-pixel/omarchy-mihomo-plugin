@@ -117,7 +117,7 @@ func main() {
 
 func doctorTUN(args []string) {
 	fs := flag.NewFlagSet("doctor tun", flag.ContinueOnError)
-	stack := fs.String("stack", "gvisor", "TUN stack to check")
+	stack := fs.String("stack", profile.DefaultTUNStack, "TUN stack to check")
 	if err := fs.Parse(args); err != nil {
 		fail("args", err)
 	}
@@ -1993,6 +1993,8 @@ func settingsCommand(args []string) {
 			return err
 		}
 		next.TUN.Stack = profile.NormalizeTUNStack(next.TUN.Stack)
+		next.TUN.DNSMode = profile.NormalizeTUNDNSMode(next.TUN.DNSMode)
+		next.TUN.CongestionController = profile.NormalizeTUNCongestionController(next.TUN.CongestionController)
 
 		idx, err := profile.LoadIndex(st)
 		if err != nil {
@@ -2129,6 +2131,16 @@ func setSetting(settings *profile.Settings, key, value string) error {
 		settings.TUN.StrictRoute = v
 	case "tun-dns-hijack":
 		settings.TUN.DNSHijack = parseListSetting(value)
+	case "tun-dns-mode":
+		settings.TUN.DNSMode = profile.NormalizeTUNDNSMode(value)
+	case "tun-congestion-controller":
+		settings.TUN.CongestionController = profile.NormalizeTUNCongestionController(value)
+	case "dns-fake-ip-disable-mapping":
+		v, err := parseBoolSetting(value)
+		if err != nil {
+			return fmt.Errorf("dns-fake-ip-disable-mapping: %w", err)
+		}
+		settings.DNS.FakeIPDisableMapping = v
 	default:
 		return fmt.Errorf("unsupported setting: %s", key)
 	}
@@ -2148,9 +2160,14 @@ func validateSettings(settings profile.Settings) error {
 	if settings.DNS.EnhancedMode != "fake-ip" && settings.DNS.EnhancedMode != "redir-host" {
 		return fmt.Errorf("dns-enhanced-mode must be fake-ip or redir-host")
 	}
-	stack := profile.NormalizeTUNStack(settings.TUN.Stack)
-	if stack != "system" && stack != "gvisor" && stack != "mixed" {
-		return fmt.Errorf("tun-stack must be system, gvisor, or mixed")
+	if !profile.ValidTUNStack(settings.TUN.Stack) {
+		return fmt.Errorf("tun-stack must be system, gvisor, mixed, or mips")
+	}
+	if !profile.ValidTUNDNSMode(settings.TUN.DNSMode) {
+		return fmt.Errorf("tun-dns-mode must be empty, disabled, native, or hijack")
+	}
+	if !profile.ValidTUNCongestionController(settings.TUN.CongestionController) {
+		return fmt.Errorf("tun-congestion-controller must be cubic, reno, bbr, or bbr3")
 	}
 	if strings.TrimSpace(settings.DNS.FakeIPRange) == "" {
 		return fmt.Errorf("dns-fake-ip-range must not be empty")

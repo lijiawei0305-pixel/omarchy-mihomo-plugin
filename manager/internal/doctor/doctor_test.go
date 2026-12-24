@@ -96,13 +96,29 @@ func TestFirewallSensitiveTUNStack(t *testing.T) {
 		t.Fatal("gvisor should not trigger a firewall compatibility hint")
 	}
 	if _, ok := firewallSensitiveTUNStack(map[string]any{
+		"tun": map[string]any{"enable": true, "stack": "mips"},
+	}); ok {
+		t.Fatal("mips should not trigger a firewall compatibility hint")
+	}
+	if _, ok := firewallSensitiveTUNStack(map[string]any{
 		"tun": map[string]any{"enable": false, "stack": "system"},
 	}); ok {
 		t.Fatal("disabled TUN should not trigger a firewall compatibility hint")
 	}
 }
 
-func TestFirewallTUNPreflightDefaultsToGVisor(t *testing.T) {
+func TestFirewallTUNPreflightDefaultsToMips(t *testing.T) {
+	report := Report{}
+	addFirewallTUNPreflightCheck(&report, "")
+	if len(report.Checks) != 1 {
+		t.Fatalf("preflight checks = %#v", report.Checks)
+	}
+	if report.Checks[0].ID != "firewallTunCompatibility" || report.Checks[0].Status != "ok" || report.Checks[0].Message != "mips" {
+		t.Fatalf("preflight check = %#v", report.Checks[0])
+	}
+}
+
+func TestFirewallTUNPreflightAcceptsGVisor(t *testing.T) {
 	report := Report{}
 	addFirewallTUNPreflightCheck(&report, "  GVISOR ")
 	if len(report.Checks) != 1 {

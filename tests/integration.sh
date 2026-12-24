@@ -243,8 +243,10 @@ export MIHOMO_BIN="$FAKE/mihomo"
 export FAKE_MIHOMO_BIN="$FAKE/mihomo"
 MANAGER="$TMP/manager"
 
-TUN_PREFLIGHT="$($MANAGER doctor tun --stack gvisor)"
+TUN_PREFLIGHT="$($MANAGER doctor tun --stack mips)"
 [[ "$TUN_PREFLIGHT" == *'firewallTunCompatibility'* ]] || { echo 'TUN preflight did not return firewall check' >&2; exit 1; }
+TUN_PREFLIGHT_GVISOR="$($MANAGER doctor tun --stack gvisor)"
+[[ "$TUN_PREFLIGHT_GVISOR" == *'firewallTunCompatibility'* ]] || { echo 'gVisor TUN preflight did not return firewall check' >&2; exit 1; }
 
 json_value() { python3 -c 'import json,sys; x=json.load(sys.stdin); print(eval(sys.argv[1]))' "$1"; }
 get_id() { json_value 'x["data"]["id"]'; }
@@ -383,6 +385,25 @@ $MANAGER settings patch dns-enable true dns-ipv6 true tun-stack mixed >/dev/null
 assert_file_contains "$STORE/settings.json" '"enable": true'
 assert_file_contains "$STORE/settings.json" '"ipv6": true'
 assert_file_contains "$STORE/settings.json" '"stack": "mixed"'
+$MANAGER settings set tun-stack mips >/dev/null
+assert_file_contains "$STORE/settings.json" '"stack": "mips"'
+assert_file_contains "$STORE/runtime/current.yaml" 'stack: mips'
+$MANAGER settings set tun-dns-mode hijack >/dev/null
+assert_file_contains "$STORE/settings.json" '"dnsMode": "hijack"'
+assert_file_contains "$STORE/runtime/current.yaml" 'dns-mode: hijack'
+$MANAGER settings set tun-congestion-controller bbr >/dev/null
+assert_file_contains "$STORE/settings.json" '"congestionController": "bbr"'
+assert_file_contains "$STORE/runtime/current.yaml" 'congestion-controller: bbr'
+$MANAGER settings set dns-management managed >/dev/null
+$MANAGER settings set dns-fake-ip-disable-mapping true >/dev/null
+assert_file_contains "$STORE/settings.json" '"fakeIPDisableMapping": true'
+assert_file_contains "$STORE/runtime/current.yaml" 'fake-ip-disable-mapping: true'
+fail_cmd settings set tun-stack lwip
+assert_file_contains "$TMP/fail.err" 'system, gvisor, mixed, or mips'
+fail_cmd settings set tun-dns-mode bogus
+assert_file_contains "$TMP/fail.err" 'disabled, native, or hijack'
+fail_cmd settings set tun-congestion-controller vegas
+assert_file_contains "$TMP/fail.err" 'cubic, reno, bbr, or bbr3'
 $MANAGER settings set dns-nameserver '1.1.1.1, 8.8.8.8' >/dev/null
 assert_file_contains "$STORE/settings.json" '8.8.8.8'
 fail_cmd settings set tun-management invalid

@@ -58,28 +58,73 @@ type DNSSettings struct {
 	Nameserver            []string `json:"nameserver"`
 	ProxyServerNameserver []string `json:"proxyServerNameserver"`
 	FakeIPFilter          []string `json:"fakeIPFilter"`
+	FakeIPDisableMapping  bool     `json:"fakeIPDisableMapping"`
 }
 type TUNSettings struct {
-	Enable              bool     `json:"enable"`
-	Stack               string   `json:"stack"`
-	AutoRoute           bool     `json:"autoRoute"`
-	AutoDetectInterface bool     `json:"autoDetectInterface"`
-	StrictRoute         bool     `json:"strictRoute"`
-	DNSHijack           []string `json:"dnsHijack"`
+	Enable               bool     `json:"enable"`
+	Stack                string   `json:"stack"`
+	AutoRoute            bool     `json:"autoRoute"`
+	AutoDetectInterface  bool     `json:"autoDetectInterface"`
+	StrictRoute          bool     `json:"strictRoute"`
+	DNSHijack            []string `json:"dnsHijack"`
+	DNSMode              string   `json:"dnsMode"`
+	CongestionController string   `json:"congestionController"`
 }
 
-const DefaultTUNStack = "gvisor"
+const (
+	DefaultTUNStack                = "mips"
+	DefaultTUNCongestionController = "cubic"
+)
 
 // NormalizeTUNStack applies the product default without taking ownership of an
-// explicit stack selected by the user. In particular, mixed remains a valid
-// Mihomo choice; the UI/doctor can explain firewall trade-offs without silently
-// changing the user's source or settings.
+// explicit stack selected by the user. Mihomo 1.19.32+ defaults TUN to mips;
+// gvisor, mixed, and system remain valid choices. The UI/doctor can explain
+// firewall trade-offs without silently changing the user's source or settings.
 func NormalizeTUNStack(stack string) string {
 	stack = strings.ToLower(strings.TrimSpace(stack))
 	if stack == "" {
 		return DefaultTUNStack
 	}
 	return stack
+}
+
+func ValidTUNStack(stack string) bool {
+	switch NormalizeTUNStack(stack) {
+	case "system", "gvisor", "mixed", "mips":
+		return true
+	default:
+		return false
+	}
+}
+
+func NormalizeTUNDNSMode(mode string) string {
+	return strings.ToLower(strings.TrimSpace(mode))
+}
+
+func ValidTUNDNSMode(mode string) bool {
+	switch NormalizeTUNDNSMode(mode) {
+	case "", "disabled", "native", "hijack":
+		return true
+	default:
+		return false
+	}
+}
+
+func NormalizeTUNCongestionController(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return DefaultTUNCongestionController
+	}
+	return value
+}
+
+func ValidTUNCongestionController(value string) bool {
+	switch NormalizeTUNCongestionController(value) {
+	case "cubic", "reno", "bbr", "bbr3":
+		return true
+	default:
+		return false
+	}
 }
 
 func DefaultSettings() Settings {
@@ -103,12 +148,14 @@ func DefaultSettings() Settings {
 			// Do not enable TUN before the user explicitly asks for system-wide
 			// capture. A fresh core may not have cap_net_admin, and profile setup
 			// should succeed even when TUN is unavailable.
-			Enable:              false,
-			Stack:               DefaultTUNStack,
-			AutoRoute:           true,
-			AutoDetectInterface: true,
-			StrictRoute:         false,
-			DNSHijack:           []string{"any:53", "tcp://any:53"},
+			Enable:               false,
+			Stack:                DefaultTUNStack,
+			AutoRoute:            true,
+			AutoDetectInterface:  true,
+			StrictRoute:          false,
+			DNSHijack:            []string{"any:53", "tcp://any:53"},
+			DNSMode:              "",
+			CongestionController: DefaultTUNCongestionController,
 		},
 	}
 }
@@ -146,10 +193,25 @@ func LoadSettings(s *store.Store) (Settings, error) {
 		// bootstrap contract when the block or its field was absent.
 		x.Network.MixedPort = DefaultSettings().Network.MixedPort
 	}
-	// Normalize casing/whitespace, but preserve an explicit mixed stack. The
-	// default is gvisor; migration must not rewrite a user's chosen strategy.
+	// Normalize casing/whitespace, but preserve an explicit mixed/gvisor/system
+	// stack. The default is mips; migration must not rewrite a user's chosen
+	// strategy.
+	changed := false
 	if normalized := NormalizeTUNStack(x.TUN.Stack); normalized != x.TUN.Stack {
 		x.TUN.Stack = normalized
+		changed = true
+	}
+	if normalized := NormalizeTUNDNSMode(x.TUN.DNSMode); normalized != x.TUN.DNSMode {
+		x.TUN.DNSMode = normalized
+		changed = true
+	}
+	if strings.TrimSpace(x.TUN.CongestionController) == "" {
+		x.TUN.CongestionController = DefaultTUNCongestionController
+	} else if normalized := NormalizeTUNCongestionController(x.TUN.CongestionController); normalized != x.TUN.CongestionController {
+		x.TUN.CongestionController = normalized
+		changed = true
+	}
+	if changed {
 		if e = SaveSettings(s, x); e != nil {
 			return x, e
 		}
@@ -161,6 +223,8 @@ func SaveSettings(s *store.Store, x Settings) error {
 		x.Network.MixedPort = DefaultSettings().Network.MixedPort
 	}
 	x.TUN.Stack = NormalizeTUNStack(x.TUN.Stack)
+	x.TUN.DNSMode = NormalizeTUNDNSMode(x.TUN.DNSMode)
+	x.TUN.CongestionController = NormalizeTUNCongestionController(x.TUN.CongestionController)
 	return s.WriteJSON(s.SettingsPath(), x)
 }
 func LoadMeta(s *store.Store, id string) (Meta, error) {

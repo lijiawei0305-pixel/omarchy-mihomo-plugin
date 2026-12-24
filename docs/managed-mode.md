@@ -108,13 +108,17 @@ removes a source `port` or `socks-port` when it duplicates the managed
 `mixed-port`; different ports remain explicit, and `redir-port`/`tproxy-port`
 are not implicitly changed.
 
-Managed TUN defaults to `enable: false` and `stack: gvisor`. The compiler does
-not enable TUN as a side effect of importing a profile. Managed mode also forces
-`tun.auto-redirect: false`, so enabling TUN does not install host firewall
-redirect rules. A downloaded subscription cannot set `allow-lan`, `bind-address`,
-the external controller, or a non-loopback inbound `listen` address. User
-overrides can still set `allow-lan`. The stored subscription source is not
-rewritten.
+Managed TUN defaults to `enable: false` and `stack: mips`, matching Mihomo
+1.19.32+. `gvisor`, `system`, and `mixed` remain valid stacks. The compiler
+does not enable TUN as a side effect of importing a profile. Managed mode also
+forces `tun.auto-redirect: false`, so enabling TUN does not install host
+firewall redirect rules. Managed TUN can set `dns-mode` (`disabled`, `native`,
+or `hijack`; empty keeps Mihomo's legacy behavior) and `congestion-controller`
+(`cubic`, `reno`, `bbr`, or `bbr3`; effective on the `mips` stack). Managed DNS
+can set `fake-ip-disable-mapping` from Mihomo 1.19.35. A downloaded
+subscription cannot set `allow-lan`, `bind-address`, the external controller,
+or a non-loopback inbound `listen` address. User overrides can still set
+`allow-lan`. The stored subscription source is not rewritten.
 
 ## Apply transaction
 
@@ -169,7 +173,8 @@ allowlist override through the UI.
 
 Diagnostics reports whether TUN prerequisites are available. If UFW or
 firewalld is active, `system` and `mixed` TUN stacks produce a compatibility
-warning or preflight failure. The plugin never disables or stops a user's
+warning or preflight failure. `mips` and `gvisor` are userspace stacks and do
+not trigger that warning. The plugin never disables or stops a user's
 firewall.
 
 When a plugin-managed core needs capabilities, setup resolves the executable

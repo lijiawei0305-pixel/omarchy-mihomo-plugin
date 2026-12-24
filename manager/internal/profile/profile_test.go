@@ -9,13 +9,19 @@ import (
 	"github.com/lijiawei0305-pixel/omarchy-mihomo-plugin/manager/internal/store"
 )
 
-func TestDefaultSettingsUseGVisorTUNStack(t *testing.T) {
+func TestDefaultSettingsUseMipsTUNStack(t *testing.T) {
 	settings := DefaultSettings()
 	if got := settings.Network.MixedPort; got != 7890 {
 		t.Fatalf("default mixed port = %d, want 7890", got)
 	}
 	if got := settings.TUN.Stack; got != DefaultTUNStack {
 		t.Fatalf("default TUN stack = %q, want %q", got, DefaultTUNStack)
+	}
+	if DefaultTUNStack != "mips" {
+		t.Fatalf("DefaultTUNStack = %q, want mips", DefaultTUNStack)
+	}
+	if got := settings.TUN.CongestionController; got != DefaultTUNCongestionController {
+		t.Fatalf("default congestion controller = %q, want %q", got, DefaultTUNCongestionController)
 	}
 	if settings.TUN.Enable {
 		t.Fatal("TUN must be disabled until the user explicitly enables it")
@@ -52,6 +58,40 @@ func TestNormalizeTUNStackDefaultsEmptyAndPreservesMixed(t *testing.T) {
 	}
 	if got := NormalizeTUNStack("system"); got != "system" {
 		t.Fatalf("NormalizeTUNStack(system) = %q", got)
+	}
+	if got := NormalizeTUNStack(" MIPS "); got != "mips" {
+		t.Fatalf("NormalizeTUNStack(mips) = %q", got)
+	}
+	if !ValidTUNStack("mips") || ValidTUNStack("lwip") {
+		t.Fatal("ValidTUNStack should accept mips and reject unknown stacks")
+	}
+	if !ValidTUNDNSMode("") || !ValidTUNDNSMode("hijack") || ValidTUNDNSMode("bogus") {
+		t.Fatal("ValidTUNDNSMode should accept legacy/hijack and reject unknown modes")
+	}
+	if got := NormalizeTUNCongestionController(""); got != "cubic" {
+		t.Fatalf("NormalizeTUNCongestionController(empty) = %q, want cubic", got)
+	}
+	if !ValidTUNCongestionController("bbr3") || ValidTUNCongestionController("vegas") {
+		t.Fatal("ValidTUNCongestionController should accept bbr3 and reject unknown algorithms")
+	}
+}
+
+func TestLoadSettingsPreservesGVisorStack(t *testing.T) {
+	s := &store.Store{Home: t.TempDir()}
+	if err := s.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	legacy := DefaultSettings()
+	legacy.TUN.Stack = "gvisor"
+	if err := s.WriteJSON(s.SettingsPath(), legacy); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadSettings(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TUN.Stack != "gvisor" {
+		t.Fatalf("loaded TUN stack = %q, want gvisor", got.TUN.Stack)
 	}
 }
 

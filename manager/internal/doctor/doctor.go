@@ -681,14 +681,14 @@ func addFirewallTUNCompatibilityCheck(r *Report, configs map[string]any) {
 		return
 	}
 	appendCheck(r, "firewallTunCompatibility", "warning",
-		fmt.Sprintf("%s TUN stack may conflict with %s; try gVisor or adjust firewall rules", stack, firewall),
+		fmt.Sprintf("%s TUN stack may conflict with %s; try mips or gVisor, or adjust firewall rules", stack, firewall),
 		"diagnosticFirewallTunCompatibility", stack, firewall)
 }
 
 func addFirewallTUNPreflightCheck(r *Report, stack string) {
 	stack = strings.ToLower(strings.TrimSpace(stack))
 	if stack == "" {
-		stack = "gvisor"
+		stack = profile.DefaultTUNStack
 	}
 	if stack != "system" && stack != "mixed" {
 		appendCheck(r, "firewallTunCompatibility", "ok", stack)
@@ -697,7 +697,7 @@ func addFirewallTUNPreflightCheck(r *Report, stack string) {
 	firewall, active := activeFirewall()
 	if active {
 		appendCheck(r, "firewallTunCompatibility", "warning",
-			fmt.Sprintf("%s TUN stack may conflict with %s; try gVisor or adjust firewall rules", stack, firewall),
+			fmt.Sprintf("%s TUN stack may conflict with %s; try mips or gVisor, or adjust firewall rules", stack, firewall),
 			"diagnosticFirewallTunCompatibility", stack, firewall)
 		return
 	}

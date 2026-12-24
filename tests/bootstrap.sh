@@ -83,13 +83,15 @@ if grep -Eq '^(tun|geox-url):' "$bootstrap"; then
   exit 1
 fi
 
-preflight="$($ROOT/bin/mihomo-setup preflight --stack gvisor)"
-python3 - "$preflight" <<'PY'
+preflight="$($ROOT/bin/mihomo-setup preflight --stack mips)"
+preflight_gvisor="$($ROOT/bin/mihomo-setup preflight --stack gvisor)"
+python3 - "$preflight" "$preflight_gvisor" <<'PY'
 import json
 import sys
-data = json.loads(sys.argv[1])
-ids = {check["id"] for check in data["checks"]}
-assert {"tunCapability", "firewallTunCompatibility"} <= ids, data
+for raw in sys.argv[1:]:
+    data = json.loads(raw)
+    ids = {check["id"] for check in data["checks"]}
+    assert {"tunCapability", "firewallTunCompatibility"} <= ids, data
 PY
 
 printf 'bootstrap tests: PASS\n'
