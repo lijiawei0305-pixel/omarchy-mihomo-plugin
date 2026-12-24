@@ -1107,7 +1107,7 @@ Item {
     tunPreflightTarget = true
     tunPreflightLoading = true
     notice = t("tunCheckInProgress")
-    var stack = tunStack !== "" ? tunStack : "gvisor"
+    var stack = tunStack !== "" ? tunStack : "mips"
     if (managerInstalled && managerRunner !== "") {
       tunPreflightProc.command = ["/usr/bin/bash", managerRunner, "doctor", "tun",
                                   "--stack", stack]
@@ -1212,10 +1212,10 @@ Item {
       "auto-route": true,
       "auto-detect-interface": true
     }
-    // Preserve an explicit system/mixed stack in raw-config mode. The manager
-    // default is gVisor, but enabling TUN must not silently rewrite a user's
-    // existing Mihomo stack choice.
-    tun.stack = tunStack !== "" ? tunStack : "gvisor"
+    // Preserve an explicit stack in raw-config mode. Mihomo 1.19.32+ defaults
+    // TUN to mips; enabling TUN must not silently rewrite a user's existing
+    // stack choice.
+    tun.stack = tunStack !== "" ? tunStack : "mips"
     if (tunDevice !== "") tun.device = tunDevice
     if (tunDnsHijack !== "") tun["dns-hijack"] = tunDnsHijack.split(", ")
     else tun["dns-hijack"] = ["any:53"]
@@ -1232,7 +1232,7 @@ Item {
     tunOwnershipPromptVisible = false
     setManagerSetting("tun-management", "managed")
     setManagerSetting("tun-enable", tunAdoptionTarget ? "true" : "false")
-    setManagerSetting("tun-stack", tunStack !== "" ? tunStack : "gvisor")
+    setManagerSetting("tun-stack", tunStack !== "" ? tunStack : "mips")
     setManagerSetting("tun-auto-route", tunAutoRoute ? "true" : "false")
     setManagerSetting("tun-auto-detect-interface", tunAutoDetect ? "true" : "false")
     setManagerSetting("tun-strict-route", tunStrictRoute ? "true" : "false")
@@ -1670,7 +1670,7 @@ Item {
 
   Process {
     id: tunPreflightProc
-    command: ["/usr/bin/bash", root.managerRunner, "doctor", "tun", "--stack", "gvisor"]
+    command: ["/usr/bin/bash", root.managerRunner, "doctor", "tun", "--stack", "mips"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyTunPreflight(text)

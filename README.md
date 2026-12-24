@@ -41,7 +41,11 @@ if you want it gone.
 
 - `bash` and `curl` (used by `bin/mihomo-ctl` to talk to the core)
 - A running [mihomo](https://github.com/MetaCubeX/mihomo) core with its
-  external controller enabled (the default)
+  external controller enabled (the default). Managed TUN defaults and the
+  `mips` stack, `dns-mode`, `congestion-controller`, and
+  `fake-ip-disable-mapping` options target Mihomo **v1.19.35**. Older cores
+  can still be used in Raw Config mode; set TUN `stack` to `gvisor` if the
+  running core does not support `mips`.
 
 The plugin does not install Mihomo. Raw Config mode does not write your yaml;
 managed profiles keep source YAML and generated runtime configuration
@@ -178,7 +182,8 @@ node's latency.
 ## Notes
 
 - On Home, **System proxy** and **TUN** toggle on their own. In managed profile
-  mode, TUN defaults to off and uses `gvisor` when enabled. Off clears both.
+  mode, TUN defaults to off and uses `mips` when enabled. `gvisor`, `system`,
+  and `mixed` remain available. Off clears both.
   TUN captures everything; system proxy only the apps that honour it. Ports,
   LAN and IPv6 stay read-only; edit the yaml and reload for those.
 - System proxy points HTTP/HTTPS/SOCKS at the mixed port and requires a real
@@ -244,7 +249,7 @@ paths:
    system proxy.
 2. Managed mode: build or install the manager, then verify profile import,
    activation, update, overrides, custom rules, Diagnostics, TUN with the
-   `gvisor` stack, and rollback after a failed apply.
+   `mips` stack, and rollback after a failed apply.
 
 `tests/reset_mihomo_plugin_test.sh` is an optional, manual clean-room test for
 Arch/Omarchy onboarding. It is destructive: it asks for confirmation, stops

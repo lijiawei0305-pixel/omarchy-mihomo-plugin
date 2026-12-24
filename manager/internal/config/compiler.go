@@ -128,7 +128,7 @@ func (c Compiler) managed(m map[string]any) map[string]any {
 		normalizeManagedMixedPortListeners(out, c.Settings.Network.MixedPort)
 	}
 	if c.Settings.DNSManagement == "managed" {
-		d := map[string]any{"enable": c.Settings.DNS.Enable, "ipv6": c.Settings.DNS.IPv6, "enhanced-mode": c.Settings.DNS.EnhancedMode, "fake-ip-range": c.Settings.DNS.FakeIPRange, "default-nameserver": toAny(c.Settings.DNS.DefaultNameserver), "nameserver": toAny(c.Settings.DNS.Nameserver), "proxy-server-nameserver": toAny(c.Settings.DNS.ProxyServerNameserver), "fake-ip-filter": toAny(c.Settings.DNS.FakeIPFilter)}
+		d := map[string]any{"enable": c.Settings.DNS.Enable, "ipv6": c.Settings.DNS.IPv6, "enhanced-mode": c.Settings.DNS.EnhancedMode, "fake-ip-range": c.Settings.DNS.FakeIPRange, "default-nameserver": toAny(c.Settings.DNS.DefaultNameserver), "nameserver": toAny(c.Settings.DNS.Nameserver), "proxy-server-nameserver": toAny(c.Settings.DNS.ProxyServerNameserver), "fake-ip-filter": toAny(c.Settings.DNS.FakeIPFilter), "fake-ip-disable-mapping": c.Settings.DNS.FakeIPDisableMapping}
 		// Managed settings own only the fields exposed by the manager. Keep
 		// source/profile fields that Mihomo supports but this version does not
 		// model (for example nameserver-policy and fallback).
@@ -142,9 +142,15 @@ func (c Compiler) managed(m map[string]any) map[string]any {
 			"auto-detect-interface": c.Settings.TUN.AutoDetectInterface,
 			"strict-route":          c.Settings.TUN.StrictRoute,
 			"dns-hijack":            toAny(c.Settings.TUN.DNSHijack),
+			"congestion-controller": profile.NormalizeTUNCongestionController(c.Settings.TUN.CongestionController),
 			// auto-redirect installs host firewall rules. Managed mode keeps
 			// that off; a subscription cannot turn it on by surviving the merge.
 			"auto-redirect": false,
+		}
+		// An empty dns-mode keeps Mihomo's legacy TUN DNS behavior. Only write
+		// the key when the user selected disabled, native, or hijack.
+		if dnsMode := profile.NormalizeTUNDNSMode(c.Settings.TUN.DNSMode); dnsMode != "" {
+			t["dns-mode"] = dnsMode
 		}
 		// TUN has the same forward-compatibility requirement: preserve fields
 		// such as mtu, auto-redirect, and route include/exclude settings.

@@ -541,6 +541,20 @@ Item {
           Binding { target: dnsFakeIpFilter; property: "text"; value: root.managerList("dns", "fakeIPFilter", []); when: !dnsFakeIpFilter.activeFocus }
         }
 
+        PlainTextDropdown {
+          width: parent.width
+          label: root.svc ? root.svc.t("dnsFakeIPDisableMapping") : "Disable fake-IP mapping"
+          options: [
+            {label: root.svc ? root.svc.t("enabled") : "Enabled", value: "true"},
+            {label: root.svc ? root.svc.t("disabled") : "Disabled", value: "false"}
+          ]
+          value: root.managerBool("dns", "fakeIPDisableMapping", false) ? "true" : "false"
+          foreground: root.fg
+          fontFamily: root.fontFamily
+          enabled: root.svc && root.managerIsManaged("dns") && !root.svc.managerSettingsMutating
+          onChanged: function(value) { root.svc.setManagerSetting("dns-fake-ip-disable-mapping", value) }
+        }
+
         Row {
           width: parent.width
           spacing: Style.space(12)
@@ -561,11 +575,12 @@ Item {
             width: (parent.width - Style.space(12)) / 2
             label: root.svc ? root.svc.t("tunStack") : "TUN stack"
             options: [
+              {label: root.svc ? root.svc.t("tunStackMips") : "mips", value: "mips"},
               {label: root.svc ? root.svc.t("tunStackGvisor") : "gVisor", value: "gvisor"},
               {label: root.svc ? root.svc.t("tunStackSystem") : "System", value: "system"},
               {label: root.svc ? root.svc.t("tunStackMixed") : "Mixed", value: "mixed"}
             ]
-            value: String(root.managerValue("tun", "stack", "gvisor"))
+            value: String(root.managerValue("tun", "stack", "mips"))
             foreground: root.fg
             fontFamily: root.fontFamily
             enabled: root.svc && root.managerIsManaged("tun") && !root.svc.managerSettingsMutating
@@ -631,6 +646,42 @@ Item {
             enabled: root.svc && root.managerIsManaged("tun") && !root.svc.managerSettingsMutating
             onEditingFinished: root.svc.setManagerSetting("tun-dns-hijack", text)
             Binding { target: tunDnsHijack; property: "text"; value: root.managerList("tun", "dnsHijack", []); when: !tunDnsHijack.activeFocus }
+          }
+        }
+
+        Row {
+          width: parent.width
+          spacing: Style.space(12)
+          PlainTextDropdown {
+            width: (parent.width - Style.space(12)) / 2
+            label: root.svc ? root.svc.t("tunDNSMode") : "TUN DNS mode"
+            options: [
+              {label: root.svc ? root.svc.t("tunDNSModeLegacy") : "Legacy", value: ""},
+              {label: root.svc ? root.svc.t("tunDNSModeDisabled") : "Disabled", value: "disabled"},
+              {label: root.svc ? root.svc.t("tunDNSModeNative") : "Native", value: "native"},
+              {label: root.svc ? root.svc.t("tunDNSModeHijack") : "Hijack", value: "hijack"}
+            ]
+            value: String(root.managerValue("tun", "dnsMode", ""))
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            enabled: root.svc && root.managerIsManaged("tun") && !root.svc.managerSettingsMutating
+            onChanged: function(value) { root.svc.setManagerSetting("tun-dns-mode", value) }
+          }
+          PlainTextDropdown {
+            width: (parent.width - Style.space(12)) / 2
+            label: root.svc ? root.svc.t("tunCongestionController") : "Congestion controller"
+            options: [
+              {label: "cubic", value: "cubic"},
+              {label: "reno", value: "reno"},
+              {label: "bbr", value: "bbr"},
+              {label: "bbr3", value: "bbr3"}
+            ]
+            value: String(root.managerValue("tun", "congestionController", "cubic"))
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            enabled: root.svc && root.managerIsManaged("tun") && !root.svc.managerSettingsMutating
+                     && String(root.managerValue("tun", "stack", "mips")) === "mips"
+            onChanged: function(value) { root.svc.setManagerSetting("tun-congestion-controller", value) }
           }
         }
 

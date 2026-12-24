@@ -193,12 +193,12 @@ active_firewall() {
 }
 
 preflight() {
-  local stack="gvisor" executable cap_status cap_message cap_key cap_args
+  local stack="mips" executable cap_status cap_message cap_key cap_args
   local firewall_status firewall_message firewall_key firewall_args firewall
   if [[ "${1:-}" == "--stack" && -n "${2:-}" && -z "${3:-}" ]]; then
     stack="${2,,}"
   elif [[ "$#" -ne 0 ]]; then
-    emit_failure "invalid-command" "Usage: mihomo-setup preflight [--stack gvisor|system|mixed]"
+    emit_failure "invalid-command" "Usage: mihomo-setup preflight [--stack mips|gvisor|system|mixed]"
     return 2
   fi
 
@@ -229,7 +229,7 @@ preflight() {
   firewall_args='[]'
   if [[ "$stack" == "system" || "$stack" == "mixed" ]] && firewall="$(active_firewall || true)" && [[ -n "$firewall" ]]; then
     firewall_status="warning"
-    firewall_message="$stack TUN stack may conflict with $firewall; try gVisor or adjust firewall rules"
+    firewall_message="$stack TUN stack may conflict with $firewall; try mips or gVisor, or adjust firewall rules"
     firewall_key="diagnosticFirewallTunCompatibility"
     firewall_args="[$(json_string "$stack"),$(json_string "$firewall")]"
   fi

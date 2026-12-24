@@ -17,7 +17,7 @@ func TestManagedDNSAndTUNAndProtectedFields(t *testing.T) {
 		t.Fatal(e)
 	}
 	s := string(out)
-	for _, want := range []string{"mixed-port: 7890", "dns:", "tun:", "stack: gvisor", "external-controller: 127.0.0.1:9090", "secret: keep"} {
+	for _, want := range []string{"mixed-port: 7890", "dns:", "tun:", "stack: mips", "congestion-controller: cubic", "external-controller: 127.0.0.1:9090", "secret: keep"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("compiled config lacks %q: %s", want, s)
 		}
@@ -484,6 +484,23 @@ func TestManagedTUNStackPreservesExplicitMixed(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "stack: mixed") {
 		t.Fatalf("explicit mixed stack was not preserved: %s", out)
+	}
+}
+
+func TestManagedTUNWritesDNSModeAndPreservesUnknownFields(t *testing.T) {
+	s := profile.DefaultSettings()
+	s.TUN.DNSMode = "hijack"
+	s.TUN.CongestionController = "bbr"
+	s.DNS.FakeIPDisableMapping = true
+	out, err := (Compiler{Settings: s}).Compile(CompileInput{Source: []byte("mode: rule\ndns:\n  fake-ip-ttl: 1\ntun:\n  mtu: 1400\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	for _, want := range []string{"dns-mode: hijack", "congestion-controller: bbr", "fake-ip-disable-mapping: true", "mtu: 1400", "fake-ip-ttl: 1"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("compiled config lacks %q: %s", want, text)
+		}
 	}
 }
 
