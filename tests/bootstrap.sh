@@ -14,6 +14,7 @@ export XDG_CONFIG_HOME="$TMP/config"
 export MIHOMO_CTL="$FAKE/mihomo-ctl"
 export MIHOMO_SETUP_ATTEMPTS=1
 export FAKE_READY="$TMP/ready"
+unset MIHOMO_BIN OMARCHY_MIHOMO_CORE_HOME OMARCHY_MIHOMO_SYSTEMD_USER_DIR FAKE_CORE_PID
 
 cat >"$FAKE/mihomo-ctl" <<'SH'
 #!/usr/bin/bash
@@ -29,7 +30,8 @@ chmod 700 "$FAKE/mihomo-ctl"
 
 cat >"$FAKE/pgrep" <<'SH'
 #!/usr/bin/bash
-exit 1
+[[ -n "${FAKE_CORE_PID:-}" ]] || exit 1
+printf '%s\n' "$FAKE_CORE_PID"
 SH
 chmod 700 "$FAKE/pgrep"
 
@@ -92,6 +94,57 @@ for raw in sys.argv[1:]:
     data = json.loads(raw)
     ids = {check["id"] for check in data["checks"]}
     assert {"tunCapability", "firewallTunCompatibility"} <= ids, data
+PY
+
+(
+  source "$ROOT/bin/mihomo-setup" status >/dev/null
+  # Simulate a core with a different permitted and effective capability mask.
+  snapshot=$'Name:\tmihomo-alpha\nCapPrm:\t000000000000ffff\nCapEff:\t0000000000003000'
+  [[ "$(read_core_capabilities <<< "$snapshot")" == "0000000000003000" ]]
+  [[ -z "$(read_core_capabilities <<< $'Name:\tmihomo\nCapEff:\tinvalid')" ]]
+  if read_core_capabilities <<< $'Name:\tother\nCapEff:\t0000000000003000'; then
+    echo 'preflight accepted capabilities from an unrelated process' >&2
+    exit 1
+  fi
+)
+
+cat >"$FAKE/getcap" <<'SH'
+#!/usr/bin/bash
+[[ "$1" == "$EXPECTED_BINARY" ]] || exit 1
+printf '%s %s\n' "$1" "$FILE_CAPS"
+SH
+chmod 700 "$FAKE/getcap"
+ln -s "$FAKE/mihomo" "$TMP/core link"
+python3 - "$ROOT/bin/mihomo-setup" "$TMP/core link" <<'PY'
+import json
+import os
+import subprocess
+import sys
+
+setup, link = sys.argv[1:]
+binary = os.path.realpath(link)
+
+def capability(flags, *, path=binary, pid=""):
+    env = dict(os.environ, MIHOMO_BIN=path, EXPECTED_BINARY=binary,
+               FILE_CAPS=flags, FAKE_CORE_PID=str(pid))
+    data = json.loads(subprocess.check_output([setup, "preflight"], env=env))
+    return next(c for c in data["checks"] if c["id"] == "tunCapability")
+
+granted = "cap_net_admin,cap_net_raw=ep"
+for caps in [granted, "cap_net_raw=eip cap_net_admin+ep", "cap_kill=eip cap_net_admin,cap_net_raw+ep"]:
+    check = capability(caps)
+    assert check["status"] == "ok", check
+for caps in [
+    "", "cap_net_admin,cap_net_raw=p", "cap_net_raw=eip cap_net_admin+p",
+    "cap_net_admin=ep cap_net_raw+i", "cap_net_admin,cap_net_raw_extra=ep",
+]:
+    check = capability(caps)
+    assert check.get("messageKey") == "diagnosticCapabilityMissing", check
+
+# The Python test process is unrelated to Mihomo, even if its PID was reported.
+for pid in ["", os.getpid(), 2147483647]:
+    check = capability(granted, path=link, pid=pid)
+    assert check["status"] == "ok" and check["message"] == binary + " " + granted, check
 PY
 
 printf 'bootstrap tests: PASS\n'

@@ -14,6 +14,7 @@ SERVICE_FILE="$SERVICE_DIR/omarchy-mihomo.service"
 PID_FILE="$CORE_HOME/mihomo.pid"
 LOG_FILE="$CORE_HOME/mihomo.log"
 CTL="${MIHOMO_CTL:-$SELF_DIR/mihomo-ctl}"
+CORE_PROCESS_NAMES='mihomo|mihomo-alpha|verge-mihomo|clash-meta|clash'
 
 json_string() {
   local value="$1"
@@ -46,14 +47,38 @@ binary_path() {
 }
 
 core_pid() {
-  pgrep -x 'mihomo|mihomo-alpha|verge-mihomo|clash-meta|clash' 2>/dev/null | head -n1
+  pgrep -x "$CORE_PROCESS_NAMES" 2>/dev/null | head -n1
 }
 
-running_binary_path() {
-  local pid="$(core_pid || true)" path=""
-  [[ -n "$pid" ]] || return 1
-  path="$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)"
-  [[ -x "$path" ]] && printf '%s' "$path"
+# Read Name and CapEff from the same status snapshot to reject a reused PID.
+read_core_capabilities() {
+  local field value name="" effective=""
+  while read -r field value; do
+    case "$field" in
+      Name:) name="$value" ;;
+      CapEff:) effective="$value" ;;
+    esac
+  done
+  [[ "$name" =~ ^($CORE_PROCESS_NAMES)$ ]] || return 1
+  if [[ "$effective" =~ ^[[:xdigit:]]{1,16}$ ]]; then
+    printf '%s' "$effective"
+  fi
+}
+
+has_tun_file_capabilities() {
+  local group names flags admin=false raw=false
+  local -a groups
+  # libcap can emit separate groups, e.g. cap_net_raw=eip cap_net_admin+ep.
+  read -r -a groups <<< "$1"
+  for group in "${groups[@]}"; do
+    [[ "$group" =~ ^([a-z0-9_,]+)[=+]([eip]+)$ ]] || continue
+    names=",${BASH_REMATCH[1]},"
+    flags="${BASH_REMATCH[2]}"
+    [[ "$flags" == *e* && "$flags" == *p* ]] || continue
+    [[ "$names" == *,cap_net_admin,* ]] && admin=true
+    [[ "$names" == *,cap_net_raw,* ]] && raw=true
+  done
+  [[ "$admin" == true && "$raw" == true ]]
 }
 
 controller_ready() {
@@ -193,7 +218,8 @@ active_firewall() {
 }
 
 preflight() {
-  local stack="mips" executable cap_status cap_message cap_key cap_args
+  local stack="mips" executable="" cap_status cap_message cap_key cap_args
+  local pid effective="" getcap_output
   local firewall_status firewall_message firewall_key firewall_args firewall
   if [[ "${1:-}" == "--stack" && -n "${2:-}" && -z "${3:-}" ]]; then
     stack="${2,,}"
@@ -202,23 +228,38 @@ preflight() {
     return 2
   fi
 
-  executable="$(binary_path 2>/dev/null || running_binary_path 2>/dev/null || true)"
+  pid="$(core_pid)"
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && effective="$(read_core_capabilities 2>/dev/null <"/proc/$pid/status")"; then
+    executable="$(readlink -e -- "/proc/$pid/exe" 2>/dev/null || true)"
+  fi
+  if [[ -z "$executable" ]]; then
+    executable="$(readlink -e -- "$(binary_path)" 2>/dev/null || true)"
+  fi
   cap_status="warning"
   cap_message="Mihomo executable is unavailable"
   cap_key="diagnosticExecutableUnavailable"
   cap_args='[]'
-  if [[ -z "$executable" ]]; then
+  # CAP_NET_ADMIN (12) and CAP_NET_RAW (13) may also be granted by systemd.
+  if [[ -n "$effective" ]] && (( (16#$effective & 0x3000) == 0x3000 )); then
+    cap_status="ok"
+    cap_message="PID $pid cap_net_admin,cap_net_raw=ep"
+    cap_key=""
+  elif [[ ! -f "$executable" || ! -x "$executable" ]]; then
     cap_message="mihomo executable is unavailable"
-  elif ! command -v getcap >/dev/null 2>&1; then
+  elif ! getcap_output="$(getcap "$executable" 2>/dev/null)"; then
     cap_message="getcap is unavailable"
     cap_key="diagnosticGetcapUnavailable"
-  elif getcap_output="$(getcap "$executable" 2>/dev/null || true)"; [[ "$getcap_output" == *cap_net_admin* && "$getcap_output" == *cap_net_raw* ]]; then
-    cap_status="ok"
-    cap_message="$getcap_output"
-    cap_key=""
-    cap_args='[]'
+  elif has_tun_file_capabilities "${getcap_output#"$executable "}"; then
+    if [[ -n "$effective" ]]; then
+      cap_message="Mihomo has TUN file permissions. Restart Mihomo to apply them."
+      cap_key="diagnosticCapabilityRestartRequired"
+    else
+      cap_status="ok"
+      cap_message="$getcap_output"
+      cap_key=""
+    fi
   else
-    cap_message="mihomo is missing cap_net_admin; run: sudo setcap cap_net_admin,cap_net_raw=+ep $executable"
+    cap_message="mihomo is missing cap_net_admin or cap_net_raw; run: sudo setcap cap_net_admin,cap_net_raw=+ep $executable"
     cap_key="diagnosticCapabilityMissing"
     cap_args="[$(json_string "sudo setcap cap_net_admin,cap_net_raw=+ep $executable")]"
   fi

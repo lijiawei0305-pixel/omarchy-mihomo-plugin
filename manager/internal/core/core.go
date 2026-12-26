@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 type Info struct {
@@ -54,21 +56,39 @@ func CoreInfo() (Info, error) {
 	if e != nil {
 		return x, e
 	}
-	e = json.Unmarshal(b, &x)
-	return x, e
-}
-func Binary() string {
-	if x := os.Getenv("MIHOMO_BIN"); x != "" {
-		return x
+	if e = json.Unmarshal(b, &x); e != nil {
+		return Info{}, e
 	}
-	if x, e := CoreInfo(); e == nil && x.Exe != "" {
-		return x.Exe
+	return x, nil
+}
+
+func Binary() string {
+	var info Info
+	if os.Getenv("MIHOMO_BIN") == "" {
+		info, _ = CoreInfo()
+	}
+	return info.Executable()
+}
+
+// Executable prefers the running core. A process with file capabilities may
+// hide /proc/PID/exe, so diagnostics can fall back to the installed binary.
+// Always resolve the actual PID independently before changing permissions.
+func (info Info) Executable() string {
+	if info.Exe != "" {
+		return info.Exe
+	}
+	if x := os.Getenv("MIHOMO_BIN"); x != "" {
+		if path, err := exec.LookPath(x); err == nil {
+			return path
+		}
+		return x
 	}
 	if x, e := exec.LookPath("mihomo"); e == nil {
 		return x
 	}
 	return ""
 }
+
 func MixedPort() (int, error) {
 	b, e := Run("get", "/configs")
 	if e != nil {
@@ -171,8 +191,39 @@ func Apply(path string) error {
 	if _, err = Run("get", "/version"); err != nil {
 		return fmt.Errorf("controller check failed: %w", err)
 	}
-	if _, err = Run("get", "/configs"); err != nil {
+	actual, err := Run("get", "/configs")
+	if err != nil {
 		return fmt.Errorf("config check failed: %w", err)
+	}
+	return verifyTUN(b, actual)
+}
+
+// A controller reload can succeed even when the kernel rejects the TUN
+// device. Return the failure to the caller before it promotes the candidate.
+func verifyTUN(candidate, actual []byte) error {
+	type config struct {
+		TUN struct {
+			Enable *bool
+		}
+	}
+	var expected, running config
+	if err := yaml.Unmarshal(candidate, &expected); err != nil {
+		return fmt.Errorf("read candidate TUN settings: %w", err)
+	}
+	if expected.TUN.Enable == nil {
+		return nil
+	}
+	if err := json.Unmarshal(actual, &running); err != nil {
+		return fmt.Errorf("read live TUN settings: %w", err)
+	}
+	if running.TUN.Enable == nil {
+		if *expected.TUN.Enable {
+			return fmt.Errorf("Mihomo did not report TUN status after enabling it")
+		}
+		return nil
+	}
+	if *running.TUN.Enable != *expected.TUN.Enable {
+		return fmt.Errorf("Mihomo reported tun.enable=%t after requesting %t, check TUN permissions and core logs", *running.TUN.Enable, *expected.TUN.Enable)
 	}
 	return nil
 }

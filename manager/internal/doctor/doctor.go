@@ -42,16 +42,9 @@ type RepairResult struct {
 // runtime config or an active profile; the UI uses it immediately before an
 // explicit TUN enable action.
 func RunTUNPreflight(stack string) Report {
+	info, _ := core.CoreInfo()
 	r := Report{}
-	info, err := core.CoreInfo()
-	executable := ""
-	if err == nil {
-		executable = info.Exe
-	}
-	if executable == "" {
-		executable = core.Binary()
-	}
-	addCapabilityCheck(&r, executable)
+	addCapabilityCheck(&r, info.Executable(), processStatus(info.PID))
 	addFirewallTUNPreflightCheck(&r, stack)
 	return r
 }
@@ -65,45 +58,21 @@ func FixTUNPermission() (RepairResult, error) {
 	if err != nil {
 		return RepairResult{}, fmt.Errorf("cannot inspect the running Mihomo process: %w", err)
 	}
+	status := processStatus(info.PID)
+	if !mihomoProcess(status) {
+		return RepairResult{}, fmt.Errorf("cannot verify the running Mihomo process for PID %d", info.PID)
+	}
+	if ready, _ := effectiveTUNCapabilities(status); ready {
+		result := RepairResult{Executable: info.Executable()}
+		addCapabilityCheck(&result.Preflight, result.Executable, status)
+		addFirewallTUNPreflightCheck(&result.Preflight, "")
+		return result, nil
+	}
 	executable, err := runningExecutable(info)
 	if err != nil {
 		return RepairResult{}, err
 	}
-	pkexec, err := privilegedTool("pkexec")
-	if err != nil {
-		return RepairResult{}, err
-	}
-	setcap, err := privilegedTool("setcap")
-	if err != nil {
-		return RepairResult{}, err
-	}
-	// Keep the original inode open until the check below. Remembering only the
-	// device and inode numbers is not enough: once that file is closed, a new
-	// file created at the same path can be given the same inode number.
-	// setcap still updates the path, not this descriptor. A file that receives
-	// the capability and is then renamed away before the check is not covered.
-	opened, err := openExecutable(executable)
-	if err != nil {
-		return RepairResult{}, err
-	}
-	defer opened.Close()
-	cmd := exec.Command(pkexec, setcap, "cap_net_admin,cap_net_raw=+ep", executable)
-	if output, runErr := cmd.CombinedOutput(); runErr != nil {
-		message := strings.TrimSpace(string(output))
-		if message == "" {
-			message = runErr.Error()
-		}
-		return RepairResult{}, fmt.Errorf("could not grant TUN capabilities: %s", message)
-	}
-	if err := sameFileIdentity(executable, opened); err != nil {
-		cleanup, _ := exec.Command(pkexec, setcap, "-r", executable).CombinedOutput()
-		detail := strings.TrimSpace(string(cleanup))
-		if detail != "" {
-			return RepairResult{}, fmt.Errorf("Mihomo executable changed while granting TUN capabilities: %w (%s)", err, detail)
-		}
-		return RepairResult{}, fmt.Errorf("Mihomo executable changed while granting TUN capabilities: %w", err)
-	}
-	if err := verifyCapabilities(executable); err != nil {
+	if err := ensureFileTUNCapabilities(executable); err != nil {
 		return RepairResult{}, err
 	}
 
@@ -124,6 +93,55 @@ func FixTUNPermission() (RepairResult, error) {
 			fmt.Errorf("TUN capability verification failed after restarting Mihomo")
 	}
 	return RepairResult{Executable: executable, Restarted: true, Preflight: report}, nil
+}
+
+func ensureFileTUNCapabilities(executable string) error {
+	caps, err := fileTUNCapabilities(executable)
+	if err != nil || caps != "" {
+		return err
+	}
+	pkexec, err := privilegedTool("pkexec")
+	if err != nil {
+		return err
+	}
+	setcap, err := privilegedTool("setcap")
+	if err != nil {
+		return err
+	}
+	// Keep the original inode open until the check below. Remembering only the
+	// device and inode numbers is not enough: once that file is closed, a new
+	// file created at the same path can be given the same inode number.
+	// setcap still updates the path, not this descriptor. A file that receives
+	// the capability and is then renamed away before the check is not covered.
+	opened, err := openExecutable(executable)
+	if err != nil {
+		return err
+	}
+	defer opened.Close()
+	cmd := exec.Command(pkexec, setcap, "cap_net_admin,cap_net_raw=+ep", executable)
+	if output, runErr := cmd.CombinedOutput(); runErr != nil {
+		message := strings.TrimSpace(string(output))
+		if message == "" {
+			message = runErr.Error()
+		}
+		return fmt.Errorf("could not grant TUN capabilities: %s", message)
+	}
+	if err := sameFileIdentity(executable, opened); err != nil {
+		cleanup, _ := exec.Command(pkexec, setcap, "-r", executable).CombinedOutput()
+		detail := strings.TrimSpace(string(cleanup))
+		if detail != "" {
+			return fmt.Errorf("Mihomo executable changed while granting TUN capabilities: %w (%s)", err, detail)
+		}
+		return fmt.Errorf("Mihomo executable changed while granting TUN capabilities: %w", err)
+	}
+	caps, err = fileTUNCapabilities(executable)
+	if err != nil {
+		return err
+	}
+	if caps == "" {
+		return fmt.Errorf("Mihomo capabilities could not be verified for %s", executable)
+	}
+	return nil
 }
 
 func runningExecutable(info core.Info) (string, error) {
@@ -202,16 +220,83 @@ func privilegedTool(name string) (string, error) {
 	return resolved, nil
 }
 
-func verifyCapabilities(executable string) error {
+// A running core may inherit capabilities from systemd even when getcap
+// reports none. Conversely, a file grant takes effect only on the next exec.
+func processStatus(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return ""
+	}
+	return string(status)
+}
+
+func statusField(status, key string) string {
+	for _, line := range strings.Split(status, "\n") {
+		if value, ok := strings.CutPrefix(line, key+":"); ok {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func mihomoProcess(status string) bool {
+	// Match mihomo-ctl's core_pid and ignore a PID reused by another program.
+	switch statusField(status, "Name") {
+	case "mihomo", "mihomo-alpha", "verge-mihomo", "clash-meta", "clash":
+		return true
+	}
+	return false
+}
+
+func effectiveTUNCapabilities(status string) (ready, known bool) {
+	if !mihomoProcess(status) {
+		return false, false
+	}
+	bits, err := strconv.ParseUint(statusField(status, "CapEff"), 16, 64)
+	if err != nil {
+		return false, false
+	}
+	const required = 1<<12 | 1<<13 // Linux CAP_NET_ADMIN and CAP_NET_RAW
+	return bits&required == required, true
+}
+
+func fileTUNCapabilities(executable string) (string, error) {
 	getcap, err := privilegedTool("getcap")
 	if err != nil {
-		return err
+		return "", err
 	}
-	output, err := exec.Command(getcap, executable).CombinedOutput()
-	if err != nil || !strings.Contains(string(output), "cap_net_admin") || !strings.Contains(string(output), "cap_net_raw") {
-		return fmt.Errorf("Mihomo capabilities could not be verified for %s", executable)
+	path, err := filepath.EvalSymlinks(executable)
+	if err != nil {
+		return "", err
 	}
-	return nil
+	output, err := exec.Command(getcap, path).Output()
+	if err != nil {
+		return "", fmt.Errorf("cannot read Mihomo file capabilities: %w", err)
+	}
+	report := strings.TrimSpace(string(output))
+	capabilities, _ := strings.CutPrefix(report, path+" ")
+	var admin, raw bool
+	for _, group := range strings.Fields(capabilities) {
+		separator := strings.IndexAny(group, "=+")
+		if separator < 0 {
+			continue
+		}
+		names, flags := group[:separator], group[separator+1:]
+		if !strings.Contains(flags, "e") || !strings.Contains(flags, "p") {
+			continue
+		}
+		for _, name := range strings.Split(names, ",") {
+			admin = admin || name == "cap_net_admin"
+			raw = raw || name == "cap_net_raw"
+		}
+	}
+	if admin && raw {
+		return report, nil
+	}
+	return "", nil
 }
 
 func restartManagedService() (bool, error) {
@@ -306,16 +391,23 @@ func Run(s *store.Store) Report {
 	}
 
 	info, err := core.CoreInfo()
+	executable := info.Executable()
+	if executable == "" {
+		add("coreExecutable", "warning", "mihomo executable was not reported", "diagnosticExecutableUnreported")
+	} else if stat, statErr := os.Stat(executable); statErr != nil || requireExecutableInfo(stat) != nil {
+		add("coreExecutable", "error", "mihomo executable is not available", "diagnosticExecutableUnavailable")
+	} else {
+		add("coreExecutable", "ok", executable)
+	}
 	if err != nil {
 		add("process", "warning", "mihomo process information is unavailable", "diagnosticProcessUnavailable")
 		add("version", "warning", "mihomo version could not be queried", "diagnosticVersionUnavailable")
-		add("coreExecutable", "warning", "mihomo executable was not reported", "diagnosticExecutableUnreported")
 		add("controller", "error", "mihomo controller is unavailable", "diagnosticControllerUnavailable")
 		add("currentConfig", "warning", "running config path is unavailable", "diagnosticConfigPathUnavailable")
 		add("configApi", "error", "running config could not be queried", "diagnosticConfigUnavailable")
 		addNetworkChecksWithRuntime(&r, map[string]any{}, runtimeConfig(s))
 		addRuntimeChecks(&r, s, false)
-		addCapabilityCheck(&r, "")
+		addCapabilityCheck(&r, executable, "")
 		addResolverChecks(&r)
 		addDNSQueryCheck(&r)
 		addProxyConnectivityCheck(&r, map[string]any{})
@@ -330,16 +422,6 @@ func Run(s *store.Store) Report {
 		}
 	} else {
 		add("process", "warning", "mihomo process ID was not reported", "diagnosticProcessIDUnreported")
-	}
-
-	if info.Exe != "" {
-		if stat, statErr := os.Stat(info.Exe); statErr == nil && stat.Mode().IsRegular() {
-			add("coreExecutable", "ok", info.Exe)
-		} else {
-			add("coreExecutable", "error", "mihomo executable is not available", "diagnosticExecutableUnavailable")
-		}
-	} else {
-		add("coreExecutable", "warning", "mihomo executable was not reported", "diagnosticExecutableUnreported")
 	}
 
 	if info.ControllerTarget != "" {
@@ -377,7 +459,7 @@ func Run(s *store.Store) Report {
 	}
 
 	addRuntimeChecks(&r, s, configErr == nil)
-	addCapabilityCheck(&r, info.Exe)
+	addCapabilityCheck(&r, executable, processStatus(info.PID))
 	addResolverChecks(&r)
 	addDNSQueryCheck(&r)
 	if configErr == nil {
@@ -566,25 +648,23 @@ func addSystemProxyCheck(r *Report, configs map[string]any) {
 			"diagnosticSystemProxyPortMismatch", strconv.Itoa(status.Port), strconv.Itoa(mixed))
 		return
 	}
-	if !localListenerAvailable(mixed) {
+	host := "127.0.0.1"
+	switch status.Host {
+	case "localhost":
+		host = status.Host
+	case "::1", "[::1]":
+		host = "::1"
+	}
+	endpoint := net.JoinHostPort(host, strconv.Itoa(mixed))
+	conn, err := net.DialTimeout("tcp", endpoint, time.Second)
+	if err != nil {
 		appendCheck(r, "systemProxy", "error",
-			fmt.Sprintf("system proxy points to 127.0.0.1:%d, but Mihomo is not listening there", mixed),
-			"diagnosticSystemProxyListenerMissing", strconv.Itoa(mixed))
+			fmt.Sprintf("Mihomo is not listening at the system proxy address %s", endpoint),
+			"diagnosticSystemProxyListenerMissing", endpoint)
 		return
 	}
-	appendCheck(r, "systemProxy", "ok", fmt.Sprintf("127.0.0.1:%d", mixed), "diagnosticSystemProxyHealthy", strconv.Itoa(mixed))
-}
-
-func localListenerAvailable(port int) bool {
-	if port < 1 || port > 65535 {
-		return false
-	}
-	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), time.Second)
-	if err != nil {
-		return false
-	}
 	_ = conn.Close()
-	return true
+	appendCheck(r, "systemProxy", "ok", endpoint, "diagnosticSystemProxyHealthy", endpoint)
 }
 
 func addRuntimeChecks(r *Report, s *store.Store, controllerReadable bool) {
@@ -604,18 +684,27 @@ func addRuntimeChecks(r *Report, s *store.Store, controllerReadable bool) {
 	}
 }
 
-func addCapabilityCheck(r *Report, executable string) {
-	if executable == "" {
+func addCapabilityCheck(r *Report, executable, status string) {
+	ready, known := effectiveTUNCapabilities(status)
+	if ready {
+		appendCheck(r, "tunCapability", "ok", "PID "+statusField(status, "Pid")+" cap_net_admin,cap_net_raw=ep")
+		return
+	}
+	if stat, err := os.Stat(executable); err != nil || requireExecutableInfo(stat) != nil {
 		appendCheck(r, "tunCapability", "warning", "mihomo executable is unavailable", "diagnosticExecutableUnavailable")
 		return
 	}
-	if _, err := exec.LookPath("getcap"); err != nil {
+	caps, err := fileTUNCapabilities(executable)
+	if err != nil {
 		appendCheck(r, "tunCapability", "warning", "getcap is unavailable", "diagnosticGetcapUnavailable")
 		return
 	}
-	out, err := exec.Command("getcap", executable).CombinedOutput()
-	if err == nil && strings.Contains(string(out), "cap_net_admin") && strings.Contains(string(out), "cap_net_raw") {
-		appendCheck(r, "tunCapability", "ok", strings.TrimSpace(string(out)))
+	if caps != "" {
+		if known {
+			appendCheck(r, "tunCapability", "warning", "Mihomo has TUN file permissions. Restart Mihomo to apply them.", "diagnosticCapabilityRestartRequired")
+		} else {
+			appendCheck(r, "tunCapability", "ok", caps)
+		}
 		return
 	}
 	appendCheck(r, "tunCapability", "warning",

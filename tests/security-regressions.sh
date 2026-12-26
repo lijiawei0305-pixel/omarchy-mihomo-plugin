@@ -10,10 +10,12 @@ trap 'kill "${HTTP_PID:-}" 2>/dev/null || true; rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/config/omarchy-mihomo" "$TMP/bin" "$TMP/empty"
 export XDG_CONFIG_HOME="$TMP/config"
 export XDG_DATA_HOME="$TMP/data"
+export XDG_STATE_HOME="$TMP/state"
 
 cat >"$TMP/bin/pgrep" <<'SH'
 #!/usr/bin/env bash
-exit 1
+[[ -n "${TEST_CORE_PID:-}" ]] || exit 1
+printf '%s\n' "$TEST_CORE_PID"
 SH
 cat >"$TMP/bin/gsettings" <<'SH'
 #!/usr/bin/env bash
@@ -85,16 +87,24 @@ python3 - "$TMP/down.out" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
 assert "error" in data, data
+assert data["sysproxy"]["enabled"] is False, data
 assert "version" not in data, data
 assert "configs" not in data, data
 PY
 
 printf 'ok\n' >"$TMP/mode"
-MODE_FILE="$TMP/mode" PORT_FILE="$TMP/port" python3 "$TMP/server.py" &
+MODE_FILE="$TMP/mode" PORT_FILE="$TMP/port" python3 "$TMP/server.py" \
+  -ext-ctl 127.0.0.1:9090 -ext-ctl-unix "$TMP/core.sock" -secret fixture &
 HTTP_PID=$!
 for _ in $(seq 1 50); do [[ -s "$TMP/port" ]] && break; sleep 0.05; done
 PORT="$(cat "$TMP/port")"
+# A core can expose both transports. Preserve its secret only for known targets.
+printf 'socket = %s/core.sock\n' "$TMP" >"$XDG_CONFIG_HOME/omarchy-mihomo/config"
+grep -Fq '"secret":true' <<<"$(TEST_CORE_PID="$HTTP_PID" "$ROOT/bin/mihomo-ctl" endpoint)"
+printf 'endpoint = 127.0.0.1:9090\n' >"$XDG_CONFIG_HOME/omarchy-mihomo/config"
+grep -Fq '"secret":true' <<<"$(TEST_CORE_PID="$HTTP_PID" "$ROOT/bin/mihomo-ctl" endpoint)"
 printf 'endpoint = 127.0.0.1:%s\n' "$PORT" >"$XDG_CONFIG_HOME/omarchy-mihomo/config"
+grep -Fq '"secret":false' <<<"$(TEST_CORE_PID="$HTTP_PID" "$ROOT/bin/mihomo-ctl" endpoint)"
 
 printf 'configs-fail\n' >"$TMP/mode"
 partial="$("$ROOT/bin/mihomo-ctl" status)"
@@ -107,7 +117,7 @@ assert "error" not in data, data
 PY
 
 printf 'ok\n' >"$TMP/mode"
-full="$("$ROOT/bin/mihomo-ctl" core)"
+full="$(http_proxy="http://127.0.0.1:$CLOSED_PORT" no_proxy='' NO_PROXY='' "$ROOT/bin/mihomo-ctl" core)"
 python3 - "$full" <<'PY'
 import json, sys
 data = json.loads(sys.argv[1])
@@ -139,5 +149,16 @@ if PATH="$TMP/curlbin:$PATH" OMARCHY_MIHOMO_MANAGER_VERSION='../v1' \
   exit 1
 fi
 grep -Fq "invalid manager version" "$TMP/version.err"
+
+# An absent release must offer an explicit build, never silently build it.
+cat >"$TMP/curlbin/curl" <<'SH'
+#!/usr/bin/env bash
+printf '404'
+exit 22
+SH
+status=0
+PATH="$TMP/curlbin:$PATH" "$ROOT/bin/install-manager" >"$TMP/unavailable.out" 2>"$TMP/unavailable.err" || status=$?
+[[ $status == 44 && ! -e "$XDG_DATA_HOME/omarchy-mihomo/bin/omarchy-mihomo-manager" ]]
+grep -Fq 'bin/install-manager --from-source' "$TMP/unavailable.err"
 
 printf 'security regression tests: PASS\n'

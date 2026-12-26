@@ -191,7 +191,7 @@ case "${1:-} ${2:-}" in
       printf 'simulated controller config-check failure\n' >&2
       exit 1
     fi
-    printf '{"port":7890,"mode":"rule"}\n'
+    printf '{"port":7890,"mode":"rule","tun":{"enable":false}}\n'
     ;;
   "put-file /configs?force=true")
     body="$(cat "${3:?body file required}")"
@@ -237,11 +237,14 @@ chmod +x "$FAKE/mihomo"
 
 GO_BIN="${GO_BIN:-$(command -v go || true)}"
 [[ -n "$GO_BIN" ]] || { echo 'go is required for integration tests' >&2; exit 1; }
-"$GO_BIN" -C "$ROOT/manager" build -trimpath -o "$TMP/manager" ./cmd/omarchy-mihomo-manager
+export XDG_DATA_HOME="$TMP/data"
+GO_BIN="$GO_BIN" "$ROOT/bin/install-manager" --from-source
 export MIHOMO_CTL="$FAKE/mihomo-ctl"
 export MIHOMO_BIN="$FAKE/mihomo"
 export FAKE_MIHOMO_BIN="$FAKE/mihomo"
-MANAGER="$TMP/manager"
+MANAGER="$ROOT/bin/mihomo-manager"
+unset OMARCHY_MIHOMO_MANAGER_BIN
+[[ -x "$XDG_DATA_HOME/omarchy-mihomo/bin/omarchy-mihomo-manager" ]]
 
 TUN_PREFLIGHT="$($MANAGER doctor tun --stack mips)"
 [[ "$TUN_PREFLIGHT" == *'firewallTunCompatibility'* ]] || { echo 'TUN preflight did not return firewall check' >&2; exit 1; }
@@ -386,6 +389,12 @@ assert_file_contains "$STORE/settings.json" '"enable": true'
 assert_file_contains "$STORE/settings.json" '"ipv6": true'
 assert_file_contains "$STORE/settings.json" '"stack": "mixed"'
 $MANAGER settings set tun-stack mips >/dev/null
+# A 204 response can still leave TUN disabled. The failed setting and
+# runtime candidate must both roll back.
+fail_cmd settings set tun-enable true
+assert_file_contains "$TMP/fail.err" 'Mihomo reported tun.enable=false'
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["tun"]["enable"] is False' "$STORE/settings.json"
+cmp "$STORE/runtime/current.yaml" "$FAKE_LIVE_CONFIG"
 assert_file_contains "$STORE/settings.json" '"stack": "mips"'
 assert_file_contains "$STORE/runtime/current.yaml" 'stack: mips'
 $MANAGER settings set tun-dns-mode hijack >/dev/null

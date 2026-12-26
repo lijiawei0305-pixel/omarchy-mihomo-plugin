@@ -206,7 +206,7 @@ features.
 
 ## Manager distribution
 
-The manager is distributed as release assets from this repository:
+The default installer looks for these release assets in this repository.
 
 ```text
 GitHub Release
@@ -218,5 +218,7 @@ GitHub Release
 `bin/install-manager` selects the architecture, downloads the selected release,
 verifies its checksum, and installs it with mode `0700`. The
 `OMARCHY_MIHOMO_MANAGER_REPO` environment variable remains available for
-development and testing. A release containing the manager assets must exist
-before managed setup is advertised after a merge.
+development and testing. When the binary is unavailable (HTTP 404), the
+panel offers **Build manager locally**. This runs `bin/install-manager
+--from-source` with Go 1.22 or newer against the installed plugin checkout.
+The same command updates an existing manager after pulling plugin changes.

@@ -1,6 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Explicit installer: no profile action downloads software implicitly.
+dest="${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-mihomo/bin"
+tmp="$(mktemp -d)"
+staged=""
+cleanup() {
+  rm -rf "$tmp"
+  if [[ -n "$staged" ]]; then
+    rm -f "$staged"
+    rmdir "$dest/.tmp" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+install_binary() {
+  mkdir -p "$dest/.tmp"
+  chmod 700 "$dest"
+  # Stage the binary on the destination filesystem for an atomic upgrade.
+  staged="$(mktemp "$dest/.tmp/manager-XXXXXXXX")"
+  install -m 700 "$1" "$staged"
+  mv -fT "$staged" "$dest/omarchy-mihomo-manager"
+  echo "installed $dest/omarchy-mihomo-manager"
+}
+
+if [[ $# == 1 && $1 == --from-source ]]; then
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  "${GO_BIN:-go}" -C "$root/manager" build -mod=readonly -trimpath -o "$tmp/manager" ./cmd/omarchy-mihomo-manager
+  install_binary "$tmp/manager"
+  exit 0
+elif (( $# )); then
+  echo 'Usage: install-manager [--from-source]' >&2
+  exit 2
+fi
+
 VERSION="${OMARCHY_MIHOMO_MANAGER_VERSION:-latest}"
 REPO="${OMARCHY_MIHOMO_MANAGER_REPO:-lijiawei0305-pixel/omarchy-mihomo-plugin}"
 if [[ ! "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
@@ -18,15 +50,19 @@ if [[ "$VERSION" == "latest" ]]; then
 else
   base="https://github.com/$REPO/releases/download/$VERSION"
 fi
-tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-curl --fail --location --proto '=https' --proto-redir '=https' --max-time 30 -o "$tmp/$asset" "$base/$asset"
-curl --fail --location --proto '=https' --proto-redir '=https' --max-time 30 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
+curl_args=(--disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 30)
+if ! status="$(curl "${curl_args[@]}" --write-out '%{http_code}' -o "$tmp/$asset" "$base/$asset")"; then
+  if [[ "$status" == 404 ]]; then
+    echo 'No prebuilt manager found. With Go 1.22 or newer, run bin/install-manager --from-source.' >&2
+    exit 44
+  fi
+  exit 1
+fi
+curl "${curl_args[@]}" -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
 matches="$(grep -cE "^[0-9a-fA-F]{64}  ${asset}$" "$tmp/SHA256SUMS" || true)"
 if [[ "$matches" != "1" ]]; then
   echo "SHA256SUMS must contain exactly one checksum for ${asset}" >&2
   exit 1
 fi
 (cd "$tmp" && grep -E "^[0-9a-fA-F]{64}  ${asset}$" SHA256SUMS | sha256sum -c -)
-dest="${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-mihomo/bin"
-mkdir -p "$dest"; chmod 700 "$dest"; install -m 700 "$tmp/$asset" "$dest/omarchy-mihomo-manager"
-echo "installed $dest/omarchy-mihomo-manager"
+install_binary "$tmp/$asset"
