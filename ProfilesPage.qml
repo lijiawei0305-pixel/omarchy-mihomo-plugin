@@ -11,6 +11,11 @@ Item {
   property string fontFamily: Style.font.family
   property var openRules: null
 
+  function scrollBy(delta) {
+    var bottom = list.originY + list.contentHeight - list.height
+    list.contentY = Math.max(list.originY, Math.min(bottom, list.contentY + delta))
+  }
+
   function countText(count) {
     if (!root.svc) return String(count)
     return root.svc.t(count === 1 ? "profilesCountOne" : "profilesCountMany", count)
@@ -238,6 +243,7 @@ Item {
 
   property string setupMissingText: root.svc && root.svc.setupLoading
     ? root.svc.t("setupInProgress")
+    : root.svc && root.svc.setupState === "attention" ? root.svc.setupMessage
     : root.svc && root.svc.setupState === "needs-core"
       ? root.svc.t("setupNeedsCore")
       : root.svc ? root.svc.t("setupProfilesHint") : ""
@@ -308,8 +314,31 @@ Item {
       }
     }
   }
-  Text { anchors.centerIn: list; width: list.width-Style.space(40); visible: list.count === 0; text: root.svc && !root.svc.managerInstalled ? root.setupMissingText : root.svc ? root.svc.t("noProfiles") : ""; color: Util.alpha(root.fg,0.5); font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; renderType: Text.NativeRendering }
-  Button { anchors.horizontalCenter: list.horizontalCenter; anchors.top: list.verticalCenter; visible: root.svc && !root.svc.managerInstalled && root.svc.setupState !== "needs-core"; text: root.svc && root.svc.setupLoading ? root.svc.t("settingUp") : root.svc ? root.svc.t("setupMihomo") : "Set up Mihomo"; enabled: root.svc && !root.svc.setupLoading; onClicked: root.svc.setup() }
+  Column {
+    anchors.centerIn: list
+    width: list.width - Style.space(40)
+    visible: list.count === 0
+    spacing: Style.space(12)
+
+    Text {
+      width: parent.width
+      text: root.svc && !root.svc.managerInstalled ? root.setupMissingText : root.svc ? root.svc.t("noProfiles") : ""
+      textFormat: Text.PlainText
+      color: Util.alpha(root.fg, 0.5)
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      horizontalAlignment: Text.AlignHCenter
+      wrapMode: Text.WordWrap
+      renderType: Text.NativeRendering
+    }
+    Button {
+      anchors.horizontalCenter: parent.horizontalCenter
+      visible: root.svc && !root.svc.managerInstalled && root.svc.setupState !== "needs-core"
+      text: root.svc ? root.svc.setupButtonText : "Set up Mihomo"
+      enabled: root.svc && !root.svc.setupLoading
+      onClicked: root.svc.setup()
+    }
+  }
 
   Card {
     id: globalConfiguration

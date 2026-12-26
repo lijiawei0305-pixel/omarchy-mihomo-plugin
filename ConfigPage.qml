@@ -303,7 +303,6 @@ Item {
         Text {
           width: parent.width
           visible: !root.customizeNetwork
-          height: visible ? implicitHeight : 0
           text: root.svc ? root.svc.t("networkAutomatic") : "Automatic"
           textFormat: Text.PlainText
           color: Util.alpha(root.fg, 0.6)
@@ -372,8 +371,8 @@ Item {
             value: root.svc && root.svc.managerSettings.dnsManagement ? root.svc.managerSettings.dnsManagement : "managed"
             foreground: root.fg
             fontFamily: root.fontFamily
-            enabled: !root.svc.managerSettingsMutating
-            onChanged: root.svc.setManagerSetting("dns-management", value)
+            enabled: root.svc && !root.svc.managerSettingsMutating
+            onChanged: function(value) { root.svc.setManagerSetting("dns-management", value) }
           }
           PlainTextDropdown {
             width: (parent.width - Style.space(12)) / 2
@@ -382,8 +381,8 @@ Item {
             value: root.svc && root.svc.managerSettings.tunManagement ? root.svc.managerSettings.tunManagement : "managed"
             foreground: root.fg
             fontFamily: root.fontFamily
-            enabled: !root.svc.managerSettingsMutating
-            onChanged: root.svc.setManagerSetting("tun-management", value)
+            enabled: root.svc && !root.svc.managerSettingsMutating
+            onChanged: function(value) { root.svc.setManagerSetting("tun-management", value) }
           }
         }
 
@@ -569,8 +568,12 @@ Item {
             value: root.managerBool("tun", "enable", false) ? "true" : "false"
             foreground: root.fg
             fontFamily: root.fontFamily
-            enabled: root.svc && root.managerIsManaged("tun") && !root.svc.managerSettingsMutating
-            onChanged: function(value) { root.svc.setManagerSetting("tun-enable", value) }
+            enabled: root.svc && root.managerIsManaged("tun") && !root.svc.tunBusy
+              && (root.svc.activeProfile === "" || root.svc.configsAvailable)
+            onChanged: function(value) {
+              if (root.svc.activeProfile === "") root.svc.setManagerSetting("tun-enable", value)
+              else root.svc.setTun(value === "true")
+            }
           }
           PlainTextDropdown {
             width: (parent.width - Style.space(12)) / 2

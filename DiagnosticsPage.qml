@@ -11,6 +11,11 @@ Item {
   property color fg: Commons.Color.popups.text
   property string fontFamily: Style.font.family
 
+  function scrollBy(delta) {
+    var bottom = checks.originY + checks.contentHeight - checks.height
+    checks.contentY = Math.max(checks.originY, Math.min(bottom, checks.contentY + delta))
+  }
+
   function labelFor(id) {
     if (!root.svc) return String(id || "")
     return root.svc.t("diagnostic_" + String(id || ""))
@@ -33,7 +38,8 @@ Item {
   function messageFor(check) {
     var fallback = String(check.message || "")
     if (!root.svc || !check.messageKey) return fallback
-    var args = Array.isArray(check.messageArgs) ? check.messageArgs : []
+    // ListView delegates expose messageArgs as a QVariantList.
+    var args = Array.prototype.slice.call(check.messageArgs || [])
     return root.svc.t.apply(root.svc, [String(check.messageKey)].concat(args))
   }
 
@@ -132,7 +138,7 @@ Item {
         }
 
         Button {
-          visible: root.svc && modelData.id === "tunCapability"
+          visible: root.svc && root.svc.managerInstalled && modelData.id === "tunCapability"
             && modelData.messageKey === "diagnosticCapabilityMissing"
           text: root.svc && root.svc.tunFixLoading
             ? root.svc.t("fixingTunPermission")
@@ -147,7 +153,7 @@ Item {
   Text {
     anchors.centerIn: checks
     width: checks.width - Style.space(36)
-    visible: !root.svc || !root.svc.managerInstalled || checks.count === 0
+    visible: checks.count === 0
     text: !root.svc || !root.svc.managerInstalled
       ? (root.svc ? root.svc.t("diagnosticsUnavailable") : "Complete one-time setup to run diagnostics.")
       : (root.svc.diagnosticsLoading ? root.svc.t("loading") : "")

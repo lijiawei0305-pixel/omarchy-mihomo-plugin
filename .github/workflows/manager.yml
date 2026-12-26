@@ -43,7 +43,10 @@ jobs:
             ./tests/validate-plugin.sh
           fi
       - name: Check shell scripts
-        run: bash -n deploy bin/* tests/*.sh
+        run: |
+          for script in deploy bin/* tests/*.sh; do
+            bash -n "$script"
+          done
 
   build:
     name: Build manager (${{ matrix.asset }})

@@ -56,6 +56,7 @@ try:
             (fake / command).write_text("#!/bin/sh\nexit 1\n")
             (fake / command).chmod(0o700)
         env = dict(os.environ, XDG_CONFIG_HOME=str(tmp / "config"),
+                   XDG_STATE_HOME=str(tmp / "state"),
                    PATH=str(fake) + os.pathsep + os.environ["PATH"])
 
         def bundle(command):
@@ -92,16 +93,20 @@ const vm = require('node:vm');
 const source = fs.readFileSync(process.argv[2] + '/Service.qml', 'utf8');
 // Execute the shipped service methods rather than a separate merge algorithm.
 const methods = ['encode', 'setIfChanged', 'sameStringList', 'isGroupName',
-  'proxyFor', 'nodesOf', 'delayOf', 'applyCore', 'runNextTest', 'selectNode'];
+  'proxyFor', 'nodesOf', 'delayOf', 'applyCore', 'runNextTest', 'selectNode',
+  'applySysproxy', 'maybeRefreshSysproxyPort', 'markDisconnected', 'setCaptureMode',
+  'setSysproxy', 'setTun', 'applyTunEnabled', 'requestTunPreflight', 'applyTunPreflight'];
 const ctx = {
   proxies: {}, proxyProviderNames: {}, groupNames: [], delays: {},
   lastProxiesStamp: '', ready: true, testQueue: [], runner: '/test/mihomo-ctl',
   testProc: {running: false}, testTimeout: 5000, testUrl: 'https://example.com/test',
   skipNodeType: {Selector: true, URLTest: true, Direct: true, Reject: true},
   t: (...args) => args.join(' '),
-  markDisconnected: message => { throw Error(message); },
-  maybeRefreshSysproxyPort: () => {},
-  enqueue: args => { ctx.lastAction = args; },
+  lastMixedPort: -1, activeProfile: '', setupRunner: '/test/mihomo-setup',
+  managerInstalled: false, tunPreflightProc: {}, tunBusy: false,
+  tunWritePending: false, tunPreflightLoading: false, sysproxyWritePending: false,
+  get systemProxyPort() { return this.mixedPort; },
+  enqueue: (args, note, kind) => { ctx.lastAction = args; ctx.lastKind = kind; },
 };
 ctx.root = ctx;
 vm.createContext(ctx);
@@ -180,6 +185,13 @@ assert.ok(probe(name, false).startsWith('/providers/proxies/'
   + encodeURIComponent(providerName) + '/' + encodeURIComponent(name) + '/healthcheck?'));
 assert.ok(probe('shared', false).startsWith('/proxies/shared/delay?'));
 assert.ok(probe('Select', true).startsWith('/group/Select/delay?'));
+assert.equal(new URL(probe('Auto', true), 'http://localhost').searchParams.get('keep-fixed'), 'true');
+assert.ok(!probe(name, false).includes('keep-fixed'));
+ctx.selectNode('Select', 'shared');
+assert.equal(ctx.proxyFor('Select').now, 'shared');
+assert.equal(ctx.proxyFor('__proto__').type, 'AnyTLS');
+apply(data); // A rejected switch returns the previous, identical poll response.
+assert.equal(ctx.proxyFor('Select').now, name);
 ctx.selectNode('Select', name);
 assert.equal(ctx.lastAction[0], 'put');
 assert.equal(ctx.lastAction[1], '/proxies/Select');
@@ -191,4 +203,45 @@ assert.equal(ctx.proxyFor(name), null);
 assert.equal(ctx.proxyProviderNames[name], undefined);
 assert.equal(ctx.nodeCount, 1);
 console.log('provider service tests: PASS');
+
+const desktop = {enabled: true, wanted: true, port: 7890, host: '127.0.0.1'};
+const settings = {'mixed-port': 7890, tun: {enable: false, stack: 'gVisor', 'auto-route': false}};
+ctx.lastAction = null;
+apply({configs: settings, sysproxy: desktop});
+ctx.setCaptureMode('invalid');
+assert.equal(ctx.lastAction, null);
+ctx.setCaptureMode('tun');
+assert.equal(ctx.tunPreflightProc.command.at(-1), 'gVisor');
+ctx.setTun(false);
+const ready = JSON.stringify({checks: [{id: 'tunCapability', status: 'ok'}]});
+ctx.applyTunPreflight(ready); // A delayed response must respect cancellation.
+assert.equal(ctx.lastAction, null);
+ctx.setTun(true);
+ctx.applyTunPreflight(ready);
+assert.equal(ctx.lastKind, 'tun-on');
+assert.deepEqual(JSON.parse(ctx.lastAction[2]), {tun: {enable: true}});
+assert.equal(ctx.tunEnabled, false); // Only controller readback can confirm this.
+ctx.tunWritePending = false;
+
+ctx.lastAction = null;
+apply({configs: null, sysproxy: desktop});
+assert.equal(ctx.lastAction, null); // Missing configs must not turn the proxy off.
+settings['mixed-port'] = 7891;
+apply({configs: settings, sysproxy: desktop});
+assert.deepEqual(Array.from(ctx.lastAction), ['sysproxy', 'on', '127.0.0.1', '7891']);
+ctx.sysproxyWritePending = false;
+ctx.lastAction = null;
+apply({configs: settings, sysproxy: desktop});
+assert.equal(ctx.lastAction, null); // A rejected port change must not loop.
+apply({error: 'offline', sysproxy: desktop});
+assert.equal(ctx.connected, false);
+ctx.setCaptureMode('off');
+assert.deepEqual(Array.from(ctx.lastAction), ['sysproxy', 'off']);
+ctx.sysproxyWritePending = false;
+ctx.lastAction = null;
+apply({error: 'offline', sysproxy: {enabled: false, wanted: true}});
+ctx.setCaptureMode('off');
+assert.equal(ctx.lastKind, 'sysproxy-off');
+assert.deepEqual(Array.from(ctx.lastAction), ['sysproxy', 'off']);
+console.log('capture service tests: PASS');
 JS

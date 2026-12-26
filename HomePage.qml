@@ -87,11 +87,21 @@ Item {
     title: root.svc ? root.svc.t("homeTitle") : "Home"
     subtitle: {
       if (!svc) return ""
-      if (!svc.connected) return svc.lastError !== "" ? svc.lastError : svc.t("disconnected")
+      if (!svc.connected) return svc.t(svc.lastError !== "" ? "connectFailed" : "disconnected")
       return svc.t("connectedProfile", svc.activeProfileName !== "" ? svc.activeProfileName : svc.t("rawConfigMode"))
     }
     foreground: root.fg
     fontFamily: root.fontFamily
+
+    PanelActionButton {
+      visible: root.svc && root.svc.managerInstalled
+      iconText: "󰋼"
+      tooltipText: root.svc ? root.svc.t("openDiagnostics") : "Open Diagnostics"
+      foreground: root.fg
+      hoverColor: Commons.Color.accent
+      fontFamily: root.fontFamily
+      onClicked: if (root.openDiagnostics) root.openDiagnostics()
+    }
 
     PanelActionButton {
       iconText: "󰑐"
@@ -167,13 +177,13 @@ Item {
           spacing: Style.space(8)
           Button {
             visible: root.svc && root.svc.setupState !== "needs-core" && root.svc.setupState !== "needs-profile"
-            text: root.svc && root.svc.setupLoading ? root.svc.t("settingUp") : root.svc ? root.svc.t("setupMihomo") : "Set up Mihomo"
+            text: root.svc ? root.svc.setupButtonText : "Set up Mihomo"
             enabled: root.svc && !root.svc.setupLoading && !root.svc.managerInstalling
             onClicked: root.svc.setup()
           }
           Button {
             visible: root.svc && root.svc.setupState === "needs-profile" && !root.svc.setupLoading
-            text: root.svc.t("addSubscription")
+            text: root.svc ? root.svc.t("addSubscription") : "Add subscription"
             onClicked: if (root.openProfiles) root.openProfiles()
           }
         }
@@ -312,7 +322,7 @@ Item {
       Card {
         width: parent.width
         foreground: root.fg
-        visible: root.svc && root.svc.connected
+        visible: root.svc && (root.svc.connected || root.svc.sysproxyEnabled || root.svc.sysproxyWanted)
         height: visible ? implicitHeight : 0
 
         PanelSectionHeader {

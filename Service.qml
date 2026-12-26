@@ -46,6 +46,9 @@ Item {
   property bool managerInstalled: false
   property bool managerChecking: false
   property bool managerInstalling: false
+  property bool offerManagerBuild: false
+  readonly property string setupButtonText: setupLoading ? t("settingUp")
+    : offerManagerBuild ? t("buildManager") : t("setupMihomo")
   property string setupState: "checking"
   property string setupMessage: ""
   property string setupBinaryPath: ""
@@ -57,6 +60,11 @@ Item {
   property bool tunPreflightTarget: false
   property bool tunPreflightIssue: false
   property bool tunFixLoading: false
+  property bool tunWritePending: false
+  property var tunVerification: null
+  readonly property bool tunBusy: tunPreflightLoading || tunFixLoading || tunWritePending
+    || (activeProfile !== "" && (managerSettingsLoading || managerSettingsMutating
+                                || pendingManagerSettings["tun-enable"] !== undefined))
   property bool tunOwnershipPromptVisible: false
   property bool tunAdoptionTarget: false
   property var managerSettings: ({})
@@ -101,6 +109,7 @@ Item {
   property string page: "home"
 
   property bool connected: false
+  property bool configsAvailable: false
   property bool hadConnection: false
   property bool managerReconcilePending: false
   property bool managerInitialReconcileDone: false
@@ -134,7 +143,7 @@ Item {
   property string sysproxyBackend: ""
   property bool sysproxyWanted: false
   property bool sysproxyWritePending: false
-  property bool mixedPortSeen: false
+  property int lastMixedPort: -1
   property bool unifiedDelay: false
   property string findProcessMode: ""
   property bool sniffing: false
@@ -406,8 +415,12 @@ Item {
     if (setupLoading || setupManagerPending) return
     if (connected) {
       if (managerInstalled) {
+        offerManagerBuild = false
         setupState = activeProfile === "" ? "needs-profile" : "ready"
         setupMessage = activeProfile === "" ? t("setupAddProfile") : t("setupReady")
+      } else if (offerManagerBuild) {
+        setupState = "attention"
+        setupMessage = t("managerBuildHint")
       } else if (setupState !== "needs-core" && setupState !== "controller-unavailable") {
         setupState = "needs-setup"
         setupMessage = t("setupManagerPending")
@@ -421,7 +434,8 @@ Item {
     setupManagerPending = false
     setupState = "setting-up"
     setupMessage = t("setupInProgress")
-    setupProc.running = true
+    if (offerManagerBuild) installManager(true)
+    else setupProc.running = true
   }
 
   function finishSetup() {
@@ -505,6 +519,10 @@ Item {
     root.profileError = message !== "" ? message : root.t("actionFailed")
   }
 
+  function isBackgroundAction(args) {
+    return args[0] === "reconcile" || (args[0] === "profile" && args[1] === "update-due")
+  }
+
   function runNextManagerAction() {
     if (managerProc.running || managerActionQueue.length === 0) return
     var queue = managerActionQueue.slice()
@@ -514,15 +532,17 @@ Item {
     managerFailureMessage = ""
     managerOutput = ""
     profileMutating = true
-    notice = t("profileActionInProgress")
+    if (!isBackgroundAction(args)) notice = t("profileActionInProgress")
     managerProc.command = ["/usr/bin/bash", managerRunner].concat(args)
     managerProc.running = true
   }
 
-  function installManager(forSetup) {
+  function installManager(fromSource) {
     if (!ready || managerInstalling || installProc.running) return
-    if (forSetup === true) setupManagerPending = true
+    setupManagerPending = true
     managerInstalling = true
+    installProc.command = ["/usr/bin/bash", pluginDir + "/bin/install-manager"]
+      .concat(fromSource ? ["--from-source"] : [])
     installProc.running = true
   }
 
@@ -738,8 +758,12 @@ Item {
 
   function markDisconnected(message) {
     var wasConnected = connected
-    connected = false
     lastError = message || t("connectFailed")
+    connected = false
+    configsAvailable = false
+    tunEnabled = false
+    version = ""
+    upSpeed = downSpeed = 0
     if (wasConnected) {
       // Preserve the fact that a live connection existed. The next successful
       // edge is therefore a reconnect and must reconcile the active profile.
@@ -756,6 +780,7 @@ Item {
       return
     }
 
+    if (data.sysproxy) applySysproxy(data.sysproxy)
     if (data.error) {
       markDisconnected(String(data.error))
       return
@@ -764,6 +789,7 @@ Item {
     if (data.version) setIfChanged("version", String(data.version.version || ""))
 
     var configs = data.configs
+    setIfChanged("configsAvailable", !!configs)
     if (configs) {
       setIfChanged("mode", String(configs.mode || "rule"))
       setIfChanged("mixedPort", Number(configs["mixed-port"] || 0))
@@ -849,11 +875,9 @@ Item {
       setIfChanged("nodeCount", nodes)
     }
 
-    if (data.sysproxy) applySysproxy(data.sysproxy)
-
     setIfChanged("connected", true)
     setIfChanged("lastError", "")
-    maybeRefreshSysproxyPort()
+    if (configs) maybeRefreshSysproxyPort()
   }
 
   function applySysproxy(data) {
@@ -868,21 +892,13 @@ Item {
   // Clash Verge rewrites the OS proxy when mixed-port changes while system
   // proxy is on. Skip the first poll so we do not surprise an existing session.
   function maybeRefreshSysproxyPort() {
+    if (sysproxyWritePending) return
     var port = systemProxyPort
-    if (!mixedPortSeen) {
-      if (port > 0) mixedPortSeen = true
-      return
-    }
-    if (sysproxyWritePending || !sysproxyWanted || !sysproxyEnabled) return
-    if (port <= 0) {
-      // A runtime that loses mixed-port must not leave the desktop pointed at
-      // a dead endpoint. The ctl-side preflight also protects the transition
-      // itself from races.
-      enqueue(["sysproxy", "off"], "", "sysproxy")
-      return
-    }
-    if (port === sysproxyPort) return
-    enqueue(["sysproxy", "on", "127.0.0.1", String(port)], "", "sysproxy")
+    var previous = lastMixedPort
+    lastMixedPort = port
+    // One attempt per port change. A rejected write triggers a new poll too.
+    if (previous < 0 || previous === port || port === sysproxyPort) return
+    if (sysproxyWanted && sysproxyEnabled) setSysproxy(port > 0, true)
   }
 
   function isGroupName(map, name) {
@@ -1023,12 +1039,17 @@ Item {
     runNextAction()
   }
 
+  function actionPending(kind) {
+    if (actionProc.running && actionProc.actionKind === kind) return true
+    return actionQueue.some(function(action) { return action.kind === kind })
+  }
+
   function runNextAction() {
     if (actionProc.running || actionQueue.length === 0) return
     var queue = actionQueue.slice()
     var next = queue.shift()
     actionQueue = queue
-    if (next.note) notice = next.note
+    actionProc.successNote = next.note
     actionProc.actionKind = next.kind || ""
     if (next.kind === "reload") configReloading = true
     actionProc.command = ["/usr/bin/bash", runner].concat(next.args)
@@ -1040,12 +1061,13 @@ Item {
     // Optimistic: the row highlights immediately, the next poll confirms it.
     var current = proxies[group]
     if (current) {
-      var copy = {}
+      var copy = Object.create(null)
       for (var key in proxies) copy[key] = proxies[key]
       var updated = {}
       for (var field in current) updated[field] = current[field]
       updated.now = name
       copy[group] = updated
+      lastProxiesStamp = ""
       proxies = copy
     }
     enqueue(["put", "/proxies/" + encode(group), JSON.stringify({ name: name })],
@@ -1065,29 +1087,25 @@ Item {
       setSysproxy(true)
     } else if (modeName === "tun") {
       setTun(true)
-    } else {
-      if (sysproxyEnabled) setSysproxy(false)
-      if (tunEnabled) setTun(false)
+    } else if (modeName === "off") {
+      if (sysproxyEnabled || sysproxyWanted || sysproxyWritePending) setSysproxy(false)
+      setTun(false)
     }
   }
 
-  function setSysproxy(enabled) {
-    if (!ready) return
+  function setSysproxy(enabled, silent) {
+    if (!ready || (sysproxyWritePending && (enabled || actionPending("sysproxy-off")))) return
     if (enabled) {
       var port = systemProxyPort
-      if (port <= 0) {
+      if (!connected || !configsAvailable || port <= 0) {
         notice = t("sysproxyNoPort")
         return
       }
-      sysproxyEnabled = true
-      sysproxyWanted = true
       sysproxyWritePending = true
-      enqueue(["sysproxy", "on", "127.0.0.1", String(port)], t("sysproxyOn"), "sysproxy")
+      enqueue(["sysproxy", "on", "127.0.0.1", String(port)], silent ? "" : t("sysproxyOn"), "sysproxy-on")
     } else {
-      sysproxyEnabled = false
-      sysproxyWanted = false
       sysproxyWritePending = true
-      enqueue(["sysproxy", "off"], t("sysproxyOff"), "sysproxy")
+      enqueue(["sysproxy", "off"], silent ? "" : t("sysproxyOff"), "sysproxy-off")
     }
   }
 
@@ -1107,7 +1125,9 @@ Item {
     tunPreflightTarget = true
     tunPreflightLoading = true
     notice = t("tunCheckInProgress")
-    var stack = tunStack !== "" ? tunStack : "mips"
+    var stack = tunStack || "mips"
+    if (activeProfile !== "" && managerSettings.tunManagement === "managed" && managerSettings.tun)
+      stack = pendingManagerSettings["tun-stack"] || managerSettings.tun.stack || stack
     if (managerInstalled && managerRunner !== "") {
       tunPreflightProc.command = ["/usr/bin/bash", managerRunner, "doctor", "tun",
                                   "--stack", stack]
@@ -1123,6 +1143,7 @@ Item {
   }
 
   function applyTunPreflight(raw) {
+    if (!tunPreflightLoading || !tunPreflightTarget) return
     var checks = []
     try {
       var data = JSON.parse(raw)
@@ -1149,9 +1170,9 @@ Item {
         tunPreflightLoading = false
         tunPreflightIssue = true
         diagnostics = checks
-        notice = check.id === "tunCapability"
-          ? t("tunPermissionRequired")
-          : t("tunPreflightBlocked")
+        notice = check.messageKey === "diagnosticCapabilityRestartRequired"
+          ? t(check.messageKey)
+          : check.id === "tunCapability" ? t("tunPermissionRequired") : t("tunPreflightBlocked")
         return
       }
     }
@@ -1165,14 +1186,29 @@ Item {
   function setTun(enabled) {
     if (!ready) return
     if (enabled) {
+      if (tunBusy || !connected || !configsAvailable) return
       requestTunPreflight(true)
       return
     }
     tunPreflightTarget = false
+    tunOwnershipPromptVisible = false
     if (tunPreflightLoading) {
       tunPreflightLoading = false
       tunPreflightProc.running = false
+      notice = ""
     }
+    if (!connected || !configsAvailable) return
+    if (activeProfile !== "" && managerSettings.tunManagement === "managed") {
+      // A failed startup can leave a saved enable flag with no live device.
+      if (tunEnabled || (managerSettings.tun && managerSettings.tun.enable)
+          || pendingManagerSettings["tun-enable"] === "true" || managerActionPending("settings"))
+        setManagerSetting("tun-enable", "false")
+      return
+    }
+    if (tunWritePending) {
+      if (actionPending("tun-off") || tunVerification === false) return
+      tunVerification = null
+    } else if (!tunEnabled) return
     applyTunEnabled(false)
   }
 
@@ -1185,7 +1221,7 @@ Item {
   }
 
   function applyTunEnabled(enabled) {
-    if (!ready) return
+    if (!ready || !connected || !configsAvailable) return
     if (activeProfile !== "") {
       if (!managerInstalled) {
         notice = t("setupInProgress")
@@ -1197,30 +1233,19 @@ Item {
       }
       var management = String(managerSettings.tunManagement || "managed")
       if (management === "managed") {
-        tunEnabled = enabled
         setManagerSetting("tun-enable", enabled ? "true" : "false")
-        notice = enabled ? t("tunOnNotice") : t("tunOffNotice")
+        notice = t("settingsApplying")
         return
       }
       tunAdoptionTarget = enabled
       tunOwnershipPromptVisible = true
       return
     }
-    tunEnabled = enabled
-    var tun = {
-      enable: enabled,
-      "auto-route": true,
-      "auto-detect-interface": true
-    }
-    // Preserve an explicit stack in raw-config mode. Mihomo 1.19.32+ defaults
-    // TUN to mips; enabling TUN must not silently rewrite a user's existing
-    // stack choice.
-    tun.stack = tunStack !== "" ? tunStack : "mips"
-    if (tunDevice !== "") tun.device = tunDevice
-    if (tunDnsHijack !== "") tun["dns-hijack"] = tunDnsHijack.split(", ")
-    else tun["dns-hijack"] = ["any:53"]
-    enqueue(["patch", "/configs", JSON.stringify({ tun: tun })],
-            enabled ? t("tunOnNotice") : t("tunOffNotice"))
+    // Mihomo preserves omitted fields, including explicit routing and DNS choices.
+    tunWritePending = true
+    notice = t("settingsApplying")
+    enqueue(["patch", "/configs", JSON.stringify({ tun: { enable: enabled } })],
+            "", enabled ? "tun-on" : "tun-off")
   }
 
   function cancelTunAdoption() {
@@ -1237,8 +1262,7 @@ Item {
     setManagerSetting("tun-auto-detect-interface", tunAutoDetect ? "true" : "false")
     setManagerSetting("tun-strict-route", tunStrictRoute ? "true" : "false")
     setManagerSetting("tun-dns-hijack", tunDnsHijack)
-    tunEnabled = tunAdoptionTarget
-    notice = tunAdoptionTarget ? t("tunOnNotice") : t("tunOffNotice")
+    notice = t("settingsApplying")
   }
 
   function closeConnection(id) {
@@ -1381,6 +1405,8 @@ Item {
         ? "/providers/proxies/" + encode(provider) + "/" + encode(next.name) + "/healthcheck"
         : "/proxies/" + encode(next.name) + "/delay"
     path += "?timeout=" + testTimeout + "&url=" + encodeURIComponent(testUrl)
+    // Mihomo 1.19.36 otherwise clears fixed choices in automatic groups.
+    if (next.group) path += "&keep-fixed=true"
     testProc.command = ["/usr/bin/bash", runner, "get", path]
     testProc.running = true
   }
@@ -1455,6 +1481,7 @@ Item {
 
   onConnectedChanged: {
     if (!connected) {
+      offerManagerBuild = false
       if (setupState === "ready") {
         setupState = "controller-unavailable"
         setupMessage = lastError !== "" ? lastError : t("setupControllerUnavailable")
@@ -1481,9 +1508,11 @@ Item {
 
   onActiveChanged: {
     if (active) {
-      // Re-detect a Mihomo binary that the user installed while the panel was
-      // closed. Setup status is intentionally independent of the controller
-      // heartbeat.
+      // Both the core and the optional manager can be installed in a terminal.
+      if (!managerInstalled && !managerChecking && !setupLoading) {
+        managerChecking = true
+        profileCheckProc.running = true
+      }
       refreshSetupStatus()
       refresh()
       refreshPage()
@@ -1566,26 +1595,24 @@ Item {
         return
       }
       if (root.managerInstalled) root.finishSetup()
-      else root.installManager(true)
+      else root.installManager(false)
     }
   }
 
   Process {
     id: installProc
-    command: ["/usr/bin/bash", root.pluginDir + "/bin/install-manager"]
-    stdout: StdioCollector {
-      id: installOut
-      waitForEnd: true
-    }
     onExited: function(exitCode) {
       root.managerInstalling = false
-      if (exitCode !== 0 && root.setupManagerPending) {
+      if (exitCode !== 0) {
         root.setupLoading = false
         root.setupManagerPending = false
         root.setupState = "attention"
-        root.setupMessage = root.actionErrorMessage(installOut.text) || root.t("managerInstallFailed")
+        if (exitCode === 44) root.offerManagerBuild = true
+        root.setupMessage = root.t(exitCode === 44 ? "managerBuildHint"
+          : root.offerManagerBuild ? "managerBuildFailed" : "managerInstallFailed")
         return
       }
+      root.offerManagerBuild = false
       root.managerChecking = true
       profileCheckProc.running = true
     }
@@ -1615,7 +1642,7 @@ Item {
         }
       }
     }
-    onExited: {
+    onExited: function(exitCode) {
       root.managerChecking = false
       if (exitCode !== 0) {
         root.managerInstalled = false
@@ -1694,8 +1721,8 @@ Item {
         try {
           var data = JSON.parse(text)
           if (data.ok === true) {
-            root.notice = root.t("tunOnNotice")
             root.tunPreflightIssue = false
+            root.refreshDiagnostics()
             // The repair command restarts plugin-managed Mihomo. Re-run the
             // normal preflight so the original enable intent continues only
             // after the new process has been verified.
@@ -1774,7 +1801,7 @@ Item {
         root.globalOverrideCallback = null
       }
     }
-    onExited: {
+    onExited: function(exitCode) {
       root.globalOverrideLoading = false
       if (exitCode !== 0) root.globalOverrideCallback = null
     }
@@ -1834,7 +1861,7 @@ Item {
     id: overrideOpenProc
     command: ["/usr/bin/bash", root.managerRunner, "override", "open-global"]
     stdout: StdioCollector { waitForEnd: true }
-    onExited: {
+    onExited: function(exitCode) {
       if (exitCode === 0) root.refreshManagerSettings()
       else root.markManagerFailure("")
     }
@@ -1873,7 +1900,7 @@ Item {
         root.profileRuntimeCallback = null
       }
     }
-    onExited: {
+    onExited: function(exitCode) {
       root.profileRuntimeLoading = false
       if (exitCode !== 0) root.profileRuntimeCallback = null
     }
@@ -1894,7 +1921,7 @@ Item {
         root.profileOverrideCallback = null
       }
     }
-    onExited: {
+    onExited: function(exitCode) {
       root.profileOverrideLoading = false
       if (exitCode !== 0) root.profileOverrideCallback = null
     }
@@ -1919,7 +1946,7 @@ Item {
         }
       }
     }
-    onExited: {
+    onExited: function(exitCode) {
       root.profileSourceLoading = false
       if (exitCode !== 0) root.profileSourceCallback = null
     }
@@ -1952,7 +1979,7 @@ Item {
         }
         root.managerFailureMessage = ""
         root.profileError = ""
-        root.notice = root.t("profileActionCompleted")
+        if (!root.isBackgroundAction(finishedAction)) root.notice = root.t("profileActionCompleted")
       }
       if (finishedAction.length > 0 && finishedAction[0] === "override") {
         var saveCallback = root.overrideSaveCallback
@@ -2041,6 +2068,15 @@ Item {
       if (root.coreRefreshPending) {
         root.coreRefreshPending = false
         root.refresh(true)
+      } else if (root.tunVerification !== null) {
+        // A PATCH can return 204 even if creating the device failed. Only a
+        // fresh poll started after the write can confirm the requested state.
+        var applied = root.configsAvailable && root.tunEnabled === root.tunVerification
+        root.tunPreflightIssue = !applied
+        root.notice = applied ? root.t(root.tunEnabled ? "tunOnNotice" : "tunOffNotice")
+                              : root.t("tunApplyFailed")
+        root.tunVerification = null
+        root.tunWritePending = false
       }
     }
   }
@@ -2088,21 +2124,34 @@ Item {
   Process {
     id: actionProc
     property string actionKind: ""
+    property string successNote: ""
     stdout: StdioCollector {
       id: actionOut
       waitForEnd: true
     }
     onExited: function(exitCode) {
-      var err = root.actionErrorMessage(actionOut.text)
       var kind = actionProc.actionKind
+      var isTun = kind === "tun-on" || kind === "tun-off"
       root.configReloading = false
-      if (kind === "sysproxy") root.sysproxyWritePending = false
-      if (exitCode !== 0 || err !== "") {
-        root.notice = err !== "" ? err : root.t("actionFailed")
+      var superseded = (kind === "tun-on" && root.actionPending("tun-off"))
+        || (kind === "sysproxy-on" && root.actionPending("sysproxy-off"))
+      if (kind === "sysproxy-on" || kind === "sysproxy-off") root.sysproxyWritePending = superseded
+      if (superseded) {
+        // A subsequent Off requested over IPC is already in the write queue.
+        root.runNextAction()
+        return
+      }
+      if (exitCode !== 0) {
+        if (isTun) root.tunWritePending = false
+        root.notice = root.actionErrorMessage(actionOut.text) || root.t("actionFailed")
+      } else if (isTun) {
+        root.tunVerification = kind === "tun-on"
       } else if (kind === "reload") {
         root.notice = root.t("configReloaded")
       } else if (kind === "open") {
         root.notice = root.t("editorOpened")
+      } else if (actionProc.successNote !== "") {
+        root.notice = actionProc.successNote
       }
       root.runNextAction()
       root.refresh(true)
@@ -2132,7 +2181,7 @@ Item {
   // Line-delimited JSON, one line per second, only while the panel is open.
   Process {
     id: trafficProc
-    running: root.ready && root.active
+    running: root.ready && root.active && root.connected
     command: ["/usr/bin/bash", root.runner, "stream", "/traffic"]
     stdout: SplitParser {
       onRead: function(line) {
@@ -2151,7 +2200,7 @@ Item {
 
   Process {
     id: memoryProc
-    running: root.ready && root.active
+    running: root.ready && root.active && root.connected
     command: ["/usr/bin/bash", root.runner, "stream", "/memory"]
     stdout: SplitParser {
       onRead: function(line) {

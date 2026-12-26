@@ -39,11 +39,11 @@ if you want it gone.
 
 ## Dependencies
 
-- `bash` and `curl` (used by `bin/mihomo-ctl` to talk to the core)
+- `bash` and `curl` for the controller, plus `flock` (util-linux) for system proxy changes
 - A running [mihomo](https://github.com/MetaCubeX/mihomo) core with its
   external controller enabled (the default). Managed TUN defaults and the
   `mips` stack, `dns-mode`, `congestion-controller`, and
-  `fake-ip-disable-mapping` options target Mihomo **v1.19.35**. Older cores
+  `fake-ip-disable-mapping` options are tested with Mihomo **v1.19.36**. Older cores
   can still be used in Raw Config mode; set TUN `stack` to `gvisor` if the
   running core does not support `mips`.
 
@@ -73,12 +73,19 @@ The candidate is validated before it replaces the active runtime config. Apply
 and update operations use atomic writes and rollback, so a failed validation or
 controller apply does not discard the last known-good configuration.
 
-Installing the manager is an explicit action. `bin/install-manager` downloads
-the matching release asset from this repository and verifies `SHA256SUMS`; it
-does not run during plugin installation or silently install privileged software.
-The release is needed because plugin installation is source-only and does not
-compile Go on the user's machine. Releases provide prebuilt manager binaries
-for supported CPU architectures and a checksum file.
+**Set up Mihomo** requests the matching manager release and verifies
+`SHA256SUMS`. If the release asset is missing, choose **Build manager locally**
+to build the checked-out source with Go 1.22 or newer. Go may download modules.
+
+To update an existing manager alongside the plugin, run these commands from
+the installed plugin directory. The build installs the helper in
+`$XDG_DATA_HOME/omarchy-mihomo/bin` (normally `~/.local/share/omarchy-mihomo/bin`).
+
+```sh
+omarchy plugin update io.github.lijiawei0305-pixel.mihomo
+bin/install-manager --from-source
+omarchy restart shell
+```
 
 ## Pages
 
@@ -96,6 +103,8 @@ Home and Proxies include nodes from `proxy-providers` as well as static
 `proxies`. Provider probe history supplies the delay badges; testing an
 individual provider node uses its provider healthcheck endpoint. Groups,
 built-ins, and static nodes keep precedence when names overlap.
+On Mihomo v1.19.36 and later, group delay tests preserve fixed selections
+in automatic groups with `keep-fixed=true`.
 
 Writes (switch node, switch mode, latency test, close connections, update a
 provider, enable TUN) go to the running core. Profile and managed-settings
@@ -189,12 +198,18 @@ node's latency.
 - System proxy points HTTP/HTTPS/SOCKS at the mixed port and requires a real
   listener there. It bypasses `localhost`, `127.0.0.1`, RFC1918 ranges and
   `::1`, matching Clash Verge's Linux default.
-- In Raw Config mode, TUN is `PATCH /configs` with `tun.enable`. The core
-  needs `cap_net_admin` (or to run as root). Managed profile mode checks
-  capability and firewall compatibility in Diagnostics before enabling TUN; the
-  plugin does not install a privileged helper.
-- Only `Selector` groups accept a manual node. `URLTest` / `Fallback` /
-  `LoadBalance` are chosen by the core, and the API rejects a forced pick.
+  The plugin keeps the previous desktop and session values in a private file
+  at `${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-mihomo/sysproxy` while active.
+  Turning it off restores the settings it still controls and removes the file, even when the core is
+  offline. For older installs that recorded only the switch, it clears matching
+  plugin settings.
+- TUN preflight checks the running process for `cap_net_admin` and `cap_net_raw`.
+  Restart Mihomo if its executable acquired these capabilities after launch.
+  In Raw Config mode, the switch patches only `tun.enable`, preserving the
+  current routing, DNS and stack settings. Both modes check the live controller
+  state after a write. Managed profiles roll back a failed TUN change.
+- The panel offers manual node selection for `Selector` groups. Mihomo normally
+  chooses nodes for `URLTest`, `Fallback` and `LoadBalance` groups.
 - In Raw Config mode, the Config page is that handwritten yaml. Nodes live under
   `proxies:`; there is no subscription fetch on that page. Use Profiles for
   subscriptions and managed configs. Rule providers can still be refreshed by
@@ -236,7 +251,7 @@ go -C manager vet ./...
 ./tests/provider-nodes.sh
 ./tests/security-regressions.sh
 ./tests/validate-plugin.sh
-bash -n deploy bin/* tests/*.sh
+for script in deploy bin/* tests/*.sh; do bash -n "$script" || exit 1; done
 omarchy plugin validate .
 ```
 

@@ -16,7 +16,7 @@ Row {
   spacing: Style.space(8)
 
   readonly property bool sysOn: svc ? svc.sysproxyEnabled : false
-  readonly property bool tunOn: svc ? svc.tunEnabled : false
+  readonly property bool tunOn: !!svc && svc.configsAvailable && svc.tunEnabled
 
   Button {
     text: root.svc ? root.svc.t("captureSysproxy") : "System proxy"
@@ -26,7 +26,8 @@ Row {
     fontSize: Style.font.bodySmall
     bordered: true
     active: root.sysOn
-    enabled: root.svc !== null && root.svc.connected && root.svc.systemProxyPort > 0
+    enabled: root.svc && !root.svc.sysproxyWritePending
+      && (root.sysOn || (root.svc.configsAvailable && root.svc.systemProxyPort > 0))
     onClicked: root.svc.setSysproxy(!root.sysOn)
   }
 
@@ -38,7 +39,7 @@ Row {
     fontSize: Style.font.bodySmall
     bordered: true
     active: root.tunOn
-    enabled: root.svc !== null && root.svc.connected
+    enabled: root.svc && root.svc.configsAvailable && !root.svc.tunBusy
     onClicked: root.svc.setTun(!root.tunOn)
   }
 
@@ -50,7 +51,8 @@ Row {
     fontSize: Style.font.bodySmall
     bordered: true
     active: !root.sysOn && !root.tunOn
-    enabled: root.svc !== null && root.svc.connected
+    enabled: root.svc && !root.svc.sysproxyWritePending && !root.svc.tunWritePending
+      && (root.sysOn || root.svc.sysproxyWanted || root.tunOn || root.svc.tunPreflightLoading || root.svc.tunFixLoading)
     onClicked: root.svc.setCaptureMode("off")
   }
 }
