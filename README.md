@@ -1,5 +1,7 @@
 # Mihomo
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 ![Mihomo control panel](preview.png)
 
 Omarchy bar plugin: a control panel for the mihomo core. Left nav rail plus a
