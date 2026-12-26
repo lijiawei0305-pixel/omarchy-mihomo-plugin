@@ -13,12 +13,12 @@ jobs:
     name: Tests and plugin validation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.22'
           cache-dependency-path: manager/go.sum
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Go unit tests
@@ -61,14 +61,14 @@ jobs:
             asset: omarchy-mihomo-manager-linux-arm64
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.22'
           cache-dependency-path: manager/go.sum
       - run: go -C manager mod download
       - run: CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.goarch }} go -C manager build -trimpath -ldflags='-s -w' -o "../${{ matrix.asset }}" ./cmd/omarchy-mihomo-manager
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
@@ -78,13 +78,13 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: omarchy-mihomo-manager-linux-*
           merge-multiple: true
       - run: cd dist && sha256sum omarchy-mihomo-manager-* > SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: manager-release
           path: dist
@@ -97,7 +97,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: manager-release
           path: dist
