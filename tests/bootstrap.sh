@@ -63,6 +63,29 @@ assert data["state"] == "needs-core", data
 assert data["binary"] is False, data
 PY
 
+# A running package-managed core may not have a binary on this shell's PATH.
+# Keep the UI in a controller-unavailable state instead of offering a second
+# core installation.
+running="$(FAKE_CORE_PID=4242 PATH="$FAKE" /usr/bin/bash "$ROOT/bin/mihomo-setup" status)"
+python3 - "$running" <<'PY'
+import json
+import sys
+data = json.loads(sys.argv[1])
+assert data["state"] == "controller-unavailable", data
+assert data["binary"] is False, data
+PY
+set +e
+running_setup="$(FAKE_CORE_PID=4242 PATH="$FAKE" /usr/bin/bash "$ROOT/bin/mihomo-setup" setup)"
+running_status=$?
+set -e
+[[ $running_status -ne 0 ]]
+python3 - "$running_setup" <<'PY'
+import json
+import sys
+data = json.loads(sys.argv[1])
+assert data["state"] == "controller-unavailable", data
+PY
+
 # An executable placeholder is enough: the fake service does not execute it.
 chmod 700 "$FAKE/mihomo"
 setup="$($ROOT/bin/mihomo-setup setup)"

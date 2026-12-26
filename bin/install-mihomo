@@ -12,6 +12,7 @@ CORE_BINARY="$CORE_BIN_DIR/mihomo"
 METADATA="$CORE_BIN_DIR/metadata"
 LOCK_FILE="$CORE_BIN_DIR/.install.lock"
 TMP_ROOT="${TMPDIR:-/tmp}"
+CORE_PROCESS_NAMES='mihomo|mihomo-alpha|verge-mihomo|clash-meta|clash'
 
 json_string() {
   local value="$1"
@@ -51,6 +52,10 @@ external_binary() {
   return 1
 }
 
+running_core_pid() {
+  pgrep -x "$CORE_PROCESS_NAMES" 2>/dev/null | head -n1
+}
+
 platform_architecture() {
   case "$(uname -m)" in
     x86_64|amd64) printf 'amd64' ;;
@@ -87,6 +92,12 @@ flock -w 30 9 || fail "another Mihomo installation is in progress"
 
 # Re-check after taking the lock. A system package or another setup process
 # may have installed a core while the panel was open.
+if running_pid="$(running_core_pid || true)" && [[ -n "$running_pid" ]]; then
+  running_path="$(readlink -e -- "/proc/$running_pid/exe" 2>/dev/null || true)"
+  printf '{"ok":true,"installed":false,"reason":"running-core","pid":%s,"path":%s}\n' \
+    "$running_pid" "$(json_string "$running_path")"
+  exit 0
+fi
 if existing="$(external_binary 2>/dev/null || true)" && [[ -n "$existing" ]]; then
   printf '{"ok":true,"installed":false,"reason":"existing-core","path":%s}\n' "$(json_string "$existing")"
   exit 0

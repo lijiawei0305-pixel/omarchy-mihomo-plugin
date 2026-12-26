@@ -385,12 +385,14 @@ setup() {
     emit_status "ready" "Using the existing Mihomo core" "$binary" false
     return 0
   fi
-  if [[ -z "$binary" ]]; then
-    emit_failure "needs-core" "Mihomo is not installed; install it and try again"
-    return 1
-  fi
+  # A running core may have been launched from a package path that is not on
+  # this process's PATH. Report it before offering a second core install.
   if [[ -n "$(core_pid || true)" ]]; then
     emit_failure "controller-unavailable" "Mihomo is running but its controller could not be reached" "$binary"
+    return 1
+  fi
+  if [[ -z "$binary" ]]; then
+    emit_failure "needs-core" "Mihomo is not installed; install it and try again"
     return 1
   fi
   if system_unit="$(existing_system_service 2>/dev/null || true)" && [[ -n "$system_unit" ]]; then

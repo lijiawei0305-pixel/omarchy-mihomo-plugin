@@ -122,6 +122,21 @@ set -e
 [[ ! -e "$BAD_DIR/mihomo" ]]
 grep -q 'checksum mismatch' "$TMP/bad.err"
 
+# Never download a second copy while a package-managed core is already
+# running, even when its executable is outside PATH.
+RUNNING_TOOLS="$TMP/running-tools"
+mkdir -p "$RUNNING_TOOLS"
+cat > "$RUNNING_TOOLS/pgrep" <<'SH'
+#!/usr/bin/env bash
+printf '4242\n'
+SH
+chmod 700 "$RUNNING_TOOLS/pgrep"
+RUNNING_DIR="$TMP/running-core/bin"
+running_install="$(PATH="$RUNNING_TOOLS:$TOOLS" OMARCHY_MIHOMO_CORE_BIN_DIR="$RUNNING_DIR" \
+  "$ROOT/bin/install-mihomo")"
+grep -q '"reason":"running-core"' <<<"$running_install"
+[[ ! -e "$RUNNING_DIR/mihomo" ]]
+
 # mihomo-setup sees the plugin-owned fallback only after PATH lookup fails.
 CTL="$TMP/ctl"
 cat > "$CTL" <<'SH'
