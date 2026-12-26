@@ -44,6 +44,7 @@ cat >"$FAKE/systemctl" <<'SH'
 set -euo pipefail
 case "$*" in
   *"show-environment"*) exit 0 ;;
+  cat*) exit 1 ;;
   *" cat "*) exit 1 ;;
   *"enable --now"*) : >"$FAKE_READY"; exit 0 ;;
   *"daemon-reload"*) exit 0 ;;

@@ -57,6 +57,7 @@ cat > "$TOOLS/systemctl" <<'SH'
 set -euo pipefail
 case "$*" in
   *"show-environment"*) exit 0 ;;
+  cat*) exit 1 ;;
   *" cat "*) exit 1 ;;
   *"enable --now"*) : > "$FAKE_READY"; exit 0 ;;
   *"daemon-reload"*) exit 0 ;;
@@ -153,6 +154,32 @@ assert data["managed"] is True, data
 PY
 service="$TMP/config/systemd/user/omarchy-mihomo.service"
 grep -Fq "ExecStart=\"$CORE_DIR/mihomo\"" "$service"
+
+# A system-level unit blocks plugin-managed setup instead of creating a second
+# service beside it.
+rm -f "$TMP/ready"
+cat > "$TOOLS/systemctl" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$*" in
+  *"is-active"*) printf 'active\\n'; exit 0 ;;
+  *"is-enabled"*) printf 'enabled\\n'; exit 0 ;;
+  *"show-environment"*) exit 0 ;;
+  *" cat "*) exit 1 ;;
+  cat*) exit 0 ;;
+  *) exit 0 ;;
+esac
+SH
+chmod 700 "$TOOLS/systemctl"
+conflict_json="$(PATH="$TOOLS" XDG_CONFIG_HOME="$TMP/config" XDG_DATA_HOME="$TMP/data" \
+  MIHOMO_CTL="$CTL" OMARCHY_MIHOMO_CORE_BIN_DIR="$CORE_DIR" \
+  "$ROOT/bin/mihomo-setup" status)"
+python3 - "$conflict_json" <<'PY'
+import json
+import sys
+data = json.loads(sys.argv[1])
+assert data["state"] == "service-conflict", data
+PY
 
 printf 'mihomo installer tests: PASS\n'
 

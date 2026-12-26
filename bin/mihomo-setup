@@ -94,6 +94,22 @@ controller_ready() {
   "$CTL" get /version >/dev/null 2>&1
 }
 
+existing_system_service() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  local unit active enabled
+  for unit in mihomo.service clash-meta.service verge-mihomo.service; do
+    if systemctl cat "$unit" >/dev/null 2>&1; then
+      active="$(systemctl is-active "$unit" 2>/dev/null || true)"
+      enabled="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
+      if [[ "$active" == active || ( -n "$enabled" && "$enabled" != disabled && "$enabled" != masked ) ]]; then
+        printf '%s' "$unit"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
 systemd_user_available() {
   command -v systemctl >/dev/null 2>&1 || return 1
   systemctl --user show-environment >/dev/null 2>&1
@@ -345,9 +361,12 @@ start_managed_core() {
 
 status() {
   local binary=""
+  local system_unit=""
   binary="$(binary_path 2>/dev/null || true)"
   if controller_ready; then
     emit_status "ready" "Mihomo is ready" "$binary" false
+  elif system_unit="$(existing_system_service 2>/dev/null || true)" && [[ -n "$system_unit" ]]; then
+    emit_status "service-conflict" "An existing system Mihomo service was found: $system_unit" "$binary" false
   elif [[ -n "$(core_pid || true)" ]]; then
     emit_status "controller-unavailable" "Mihomo is running but its controller could not be reached" "$binary" false
   elif [[ -n "$binary" ]]; then
@@ -360,6 +379,7 @@ status() {
 setup() {
   local binary=""
   local existing_result=0
+  local system_unit=""
   binary="$(binary_path 2>/dev/null || true)"
   if controller_ready; then
     emit_status "ready" "Using the existing Mihomo core" "$binary" false
@@ -371,6 +391,10 @@ setup() {
   fi
   if [[ -n "$(core_pid || true)" ]]; then
     emit_failure "controller-unavailable" "Mihomo is running but its controller could not be reached" "$binary"
+    return 1
+  fi
+  if system_unit="$(existing_system_service 2>/dev/null || true)" && [[ -n "$system_unit" ]]; then
+    emit_failure "service-conflict" "An existing system Mihomo service was found: $system_unit" "$binary"
     return 1
   fi
   try_existing_user_services || existing_result=$?
