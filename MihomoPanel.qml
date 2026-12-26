@@ -25,6 +25,7 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
   property string page: "home"
+  readonly property var pageOrder: ["home", "profiles", "proxies", "connections", "rules", "config"]
 
   readonly property bool connected: svc ? svc.connected : false
   readonly property string modeLabel: svc ? svc.modeLabel : "--"
@@ -38,6 +39,7 @@ Panel {
     : homePage
 
   function goto(target) {
+    if (target !== "diagnostics" && pageOrder.indexOf(target) < 0) return
     if (page !== target) page = target
   }
 
@@ -46,55 +48,43 @@ Panel {
   }
 
   function cyclePage(direction) {
-    var order = ["home", "profiles", "proxies", "connections", "rules", "config"]
-    var index = order.indexOf(page)
+    var index = pageOrder.indexOf(page)
     if (index < 0) index = 0
-    page = order[(index + direction + order.length) % order.length]
+    page = pageOrder[(index + direction + pageOrder.length) % pageOrder.length]
   }
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  // The service polls hard only while the panel is visible, and only for the
-  // page on screen.
-  Binding {
-    target: root.svc
-    property: "active"
-    value: root.opened
-    when: root.svc !== null && root.svc !== undefined
-  }
-
-  Binding {
-    target: root.svc
-    property: "page"
-    value: root.page
-    when: root.svc !== null && root.svc !== undefined
-  }
+  Component.onCompleted: ServiceStore.registerPanel(root)
+  Component.onDestruction: ServiceStore.unregisterPanel(root)
 
   IpcHandler {
     target: root.ipcTarget
+    enabled: ServiceStore.ipcOwner === root
 
-    function open(): void { root.open() }
-    function close(): void { root.close() }
-    function show(): void { root.open() }
-    function hide(): void { root.close() }
-    function toggle(): void { root.toggle() }
+    function open(): void { ServiceStore.currentPanel.open() }
+    function close(): void { ServiceStore.currentPanel.close() }
+    function show(): void { ServiceStore.currentPanel.open() }
+    function hide(): void { ServiceStore.currentPanel.close() }
+    function toggle(): void { ServiceStore.currentPanel.toggle() }
 
-    function page(name: string): void { root.goto(name) }
+    function page(name: string): void { ServiceStore.currentPanel.goto(name) }
 
     function state(): string {
-      if (!root.svc) return "{}"
+      var service = ServiceStore.panelService
+      if (!service) return "{}"
       return JSON.stringify({
-        connected: root.svc.connected,
-        mode: root.svc.mode,
-        version: root.svc.version,
-        endpoint: root.svc.endpointTarget,
-        page: root.page,
-        activeProfile: root.svc.activeProfile,
-        configPath: root.svc.configPath,
-        configSize: root.svc.configSize,
-        configMtime: root.svc.configMtime,
-        nodeCount: root.svc.nodeCount
+        connected: service.connected,
+        mode: service.mode,
+        version: service.version,
+        endpoint: service.endpointTarget,
+        page: ServiceStore.currentPanel.page,
+        activeProfile: service.activeProfile,
+        configPath: service.configPath,
+        configSize: service.configSize,
+        configMtime: service.configMtime,
+        nodeCount: service.nodeCount
       })
     }
   }
@@ -204,7 +194,7 @@ Panel {
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        width: Style.space(116)
+        width: Style.space(136)
 
         Column {
           id: navColumn
@@ -407,17 +397,17 @@ Panel {
 
         // Transient confirmation for writes, so a node switch or a reload
         // is visibly acknowledged without a modal.
-          Rectangle {
-            id: toast
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: Style.space(10)
-            width: Math.min(toastText.implicitWidth + Style.space(24), pageHost.width)
-            height: toastText.implicitHeight + Style.space(12)
-            radius: Style.cornerRadius
-            color: Commons.Color.popups.background
-            border.width: 1
-            border.color: Util.alpha(Commons.Color.accent, 0.5)
+        Rectangle {
+          id: toast
+          anchors.horizontalCenter: parent.horizontalCenter
+          anchors.bottom: parent.bottom
+          anchors.bottomMargin: Style.space(10)
+          width: Math.min(toastText.implicitWidth + Style.space(24), pageHost.width)
+          height: toastText.implicitHeight + Style.space(12)
+          radius: Style.cornerRadius
+          color: Commons.Color.popups.background
+          border.width: 1
+          border.color: Util.alpha(Commons.Color.accent, 0.5)
           opacity: root.svc && root.svc.notice !== "" ? 1.0 : 0
           visible: opacity > 0
 
@@ -452,10 +442,6 @@ Panel {
     function onNoticeChanged() {
       if (root.svc && root.svc.notice !== "") noticeTimer.restart()
     }
-  }
-
-  onOpenedChanged: {
-    if (opened && svc) svc.refreshPage()
   }
 
   // --- inline components ---------------------------------------------------

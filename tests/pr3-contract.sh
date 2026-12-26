@@ -17,6 +17,8 @@ rg -q 'if \(!ready \|\| readyWorkStarted\) return' "$ROOT/Service.qml" \
 rg -q 'Qt\.resolvedUrl\("\."\)' "$ROOT/Service.qml" || fail "pluginDir does not use Qt.resolvedUrl"
 rg -q 'ready: runner !== ""' "$ROOT/Service.qml" || fail "ready is not gated on the runner path"
 rg -q 'ServiceStore\.instance' "$ROOT/MihomoPanel.qml" || fail "panel does not read ServiceStore"
+rg -q 'enabled: ServiceStore\.ipcOwner === root' "$ROOT/MihomoPanel.qml" \
+  || fail "each monitor registers the same IPC target"
 rg -q 'enabled: root\.svc \? !root\.svc\.isTesting\(card\.groupName\) : false' "$ROOT/ProxiesPage.qml" \
   || fail "group test button calls isTesting when svc is null"
 rg -q 'onClicked: if \(root\.svc\) root\.svc\.testGroup\(card\.groupName\)' "$ROOT/ProxiesPage.qml" \
@@ -200,6 +202,45 @@ if [[ $launch_status -ne 0 ]]; then
   fail "ServiceStore/pluginDir probe failed"
 fi
 echo "    ServiceStore and pluginDir ok"
+
+echo "==> multi-monitor IPC and polling"
+cat > "$BASE/Panels.qml" << 'EOF'
+import QtQuick
+Item {
+    id: service
+    property bool active: false
+    property string page: "home"
+    component PanelStub: QtObject {
+        property var svc: service
+        property bool opened: false
+        property string page: "home"
+    }
+    PanelStub { id: first }
+    PanelStub { id: second }
+
+    function checkPanels() {
+        ServiceStore.registerPanel(first)
+        ServiceStore.registerPanel(second)
+        if (ServiceStore.ipcOwner !== first || service.active) return 1
+        second.opened = true
+        second.page = "connections"
+        first.page = "rules"
+        if (ServiceStore.currentPanel !== second || !service.active || service.page !== "connections") return 2
+        if (ServiceStore.ipcOwner !== first) return 3
+        second.opened = false
+        if (service.active || service.page !== "rules") return 4
+        second.opened = true
+        ServiceStore.unregisterPanel(first)
+        if (ServiceStore.ipcOwner !== second || !service.active || service.page !== "connections") return 5
+        ServiceStore.unregisterPanel(second)
+        if (ServiceStore.ipcOwner !== null || service.active) return 6
+        return 0
+    }
+    Component.onCompleted: Qt.callLater(function() { Qt.exit(checkPanels()) })
+}
+EOF
+QT_QPA_PLATFORM=offscreen timeout 10s qml6 "$BASE/Panels.qml" || fail "multi-monitor check failed at step $?"
+echo "    multi-monitor IPC and polling ok"
 
 echo "==> ready startup runs once"
 cat > "$WORK/ready-once.qml" << 'EOF'

@@ -8,6 +8,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python3 - "$ROOT" <<'PY'
 import json
 import pathlib
+import re
 import sys
 
 root = pathlib.Path(sys.argv[1]).resolve()
@@ -45,6 +46,16 @@ if "bar-widget" in manifest["kinds"]:
             raise SystemExit(f"barWidget {key} must be a non-empty string")
     if bar["defaultSection"] not in ("left", "center", "right"):
         raise SystemExit("barWidget defaultSection must be left, center, or right")
+
+# Quickshell skips automatic type discovery when a qmldir is present.
+exports = (root / "qmldir").read_text(encoding="utf-8").splitlines()
+for component in root.glob("[A-Z]*.qml"):
+    source = component.read_text(encoding="utf-8")
+    prefix = "singleton " if "pragma Singleton" in source else ""
+    if f"{prefix}{component.stem} 1.0 {component.name}" not in exports:
+        raise SystemExit(f"missing qmldir export for {component.name}")
+    if re.search(r"(?<![\w.])Color\.", source):
+        raise SystemExit(f"{component.name} must qualify Commons.Color for Qt 6.12")
 
 print(f"plugin manifest: PASS ({manifest['id']})")
 PY

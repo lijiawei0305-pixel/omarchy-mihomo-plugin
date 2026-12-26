@@ -82,6 +82,7 @@ Popup {
 
         PlainTextDropdown {
           id: policy
+          onChanged: function(selection) { value = selection }
           width: parent.width
           label: root.svc ? root.svc.t("policy") : "Policy"
           options: [
@@ -102,6 +103,7 @@ Popup {
 
         PlainTextDropdown {
           id: match
+          onChanged: function(selection) { value = selection }
           width: parent.width
           visible: root.showAdvanced
           height: visible ? implicitHeight : 0

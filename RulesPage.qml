@@ -12,6 +12,7 @@ Item {
   property color fg: Commons.Color.popups.text
   property string fontFamily: Style.font.family
   property string filter: ""
+  readonly property bool editing: filterField.activeFocus
   property string editingRuleId: ""
   property string removingRuleId: ""
   property bool removingRule: false
@@ -464,7 +465,7 @@ Item {
           visible: root.filter.trim() === ""
           text: {
             if (!root.svc) return "0 rules"
-            var count = (root.svc.rules || []).length
+            var count = root.allCustomRuleRows.length
             return root.svc.t(count === 1 ? "rulesCountOne" : "rulesCountMany", count)
           }
           textFormat: Text.PlainText
@@ -619,9 +620,11 @@ Item {
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
           onTextChanged: root.filter = text
+          onVisibleChanged: if (!visible && activeFocus) root.forceActiveFocus()
           Keys.onEscapePressed: function(event) {
-            if (text !== "") { text = ""; event.accepted = true }
-            else focus = false
+            if (text !== "") text = ""
+            else root.forceActiveFocus()
+            event.accepted = true
           }
         }
 

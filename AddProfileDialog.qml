@@ -45,7 +45,7 @@ Popup {
       value: String(root.intervalSec)
       foreground: root.foreground
       fontFamily: root.fontFamily
-      onChanged: root.intervalSec = Number(value)
+      onChanged: function(value) { root.intervalSec = Number(value) }
     }
     Row { spacing: Style.space(8); anchors.right: parent.right
       Button { text: root.svc ? root.svc.t("cancel") : "Cancel"; onClicked: root.close() }

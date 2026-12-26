@@ -10,6 +10,7 @@ ConnectionsPage 1.0 ConnectionsPage.qml
 DelayBadge 1.0 DelayBadge.qml
 DiagnosticsPage 1.0 DiagnosticsPage.qml
 HomePage 1.0 HomePage.qml
+I18n 1.0 I18n.qml
 InfoRow 1.0 InfoRow.qml
 LanguageSwitch 1.0 LanguageSwitch.qml
 MihomoPanel 1.0 MihomoPanel.qml

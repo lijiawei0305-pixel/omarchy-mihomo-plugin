@@ -201,7 +201,8 @@ Item {
           function selectCurrent() {
             if (currentIndex < 0 || currentIndex >= root.options.length) return
             var v = root.optionValue(root.options[currentIndex])
-            root.value = v
+            // The owner binds value to its current selection. Assigning it
+            // here would detach the binding after the first click.
             root.changed(v)
             popup.close()
           }
@@ -235,7 +236,10 @@ Item {
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
               onPositionChanged: optionList.currentIndex = parent.index
-              onClicked: optionList.selectCurrent()
+              onClicked: {
+                optionList.currentIndex = parent.index
+                optionList.selectCurrent()
+              }
             }
           }
         }

@@ -120,9 +120,11 @@ Item {
     font.family: root.fontFamily
     font.pixelSize: Style.font.bodySmall
     onTextChanged: root.filter = text
+    onVisibleChanged: if (!visible && activeFocus) root.forceActiveFocus()
     Keys.onEscapePressed: function(event) {
-      if (text !== "") { text = "" ; event.accepted = true }
-      else focus = false
+      if (text !== "") text = ""
+      else root.forceActiveFocus()
+      event.accepted = true
     }
   }
 
