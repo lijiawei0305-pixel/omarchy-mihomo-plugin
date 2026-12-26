@@ -46,8 +46,10 @@ Item {
   property bool managerInstalled: false
   property bool managerChecking: false
   property bool managerInstalling: false
+  property bool offerCoreInstall: false
   property bool offerManagerBuild: false
   readonly property string setupButtonText: setupLoading ? t("settingUp")
+    : offerCoreInstall ? t("installMihomo")
     : offerManagerBuild ? t("buildManager") : t("setupMihomo")
   property string setupState: "checking"
   property string setupMessage: ""
@@ -394,6 +396,7 @@ Item {
     try {
       var data = JSON.parse(raw)
       setupState = String(data.state || (data.ok ? "ready" : "attention"))
+      offerCoreInstall = setupState === "needs-core"
       if (setupState === "needs-core") setupMessage = t("setupNeedsCore")
       else if (setupState === "needs-setup") setupMessage = t("setupNeedsSetup")
       else if (setupState === "controller-unavailable") setupMessage = t("setupControllerUnavailable")
@@ -415,6 +418,7 @@ Item {
     if (setupLoading || setupManagerPending) return
     if (connected) {
       if (managerInstalled) {
+        offerCoreInstall = false
         offerManagerBuild = false
         setupState = activeProfile === "" ? "needs-profile" : "ready"
         setupMessage = activeProfile === "" ? t("setupAddProfile") : t("setupReady")
@@ -429,12 +433,16 @@ Item {
   }
 
   function setup() {
-    if (!ready || setupLoading || setupProc.running) return
+    if (!ready || setupLoading || setupProc.running || coreInstallProc.running) return
     setupLoading = true
     setupManagerPending = false
     setupState = "setting-up"
     setupMessage = t("setupInProgress")
-    if (offerManagerBuild) installManager(true)
+    if (offerCoreInstall) {
+      setupState = "installing-core"
+      setupMessage = t("installingMihomo")
+      coreInstallProc.running = true
+    } else if (offerManagerBuild) installManager(true)
     else setupProc.running = true
   }
 
@@ -1560,6 +1568,28 @@ Item {
     repeat: true
     triggeredOnStart: true
     onTriggered: root.refreshConnections()
+  }
+
+  Process {
+    id: coreInstallProc
+    command: ["/usr/bin/bash", root.setupRunner, "install-core"]
+    stdout: StdioCollector {
+      waitForEnd: true
+    }
+    onExited: function(exitCode) {
+      root.setupLoading = false
+      if (exitCode !== 0) {
+        root.offerCoreInstall = true
+        root.setupState = "needs-core"
+        root.setupMessage = root.t("installMihomoFailed")
+        return
+      }
+      root.offerCoreInstall = false
+      root.setupLoading = true
+      root.setupState = "starting"
+      root.setupMessage = root.t("setupInProgress")
+      setupProc.running = true
+    }
   }
 
   Process {

@@ -20,6 +20,14 @@ continues to own controller discovery and runtime REST operations.
 `mihomo-setup` performs explicit bootstrap and capability actions; it does not
 silently install a core or change firewall policy.
 
+When no supported Mihomo binary is found, the Home page offers an explicit
+**Install Mihomo** action. `bin/install-mihomo` downloads the official
+MetaCubeX release for the host architecture, verifies the GitHub asset digest,
+and stores it under the user's XDG data directory. Existing controllers,
+system binaries, services, configuration, secrets, and capabilities keep
+precedence. The action never writes `/usr/bin`, uses `sudo`, or replaces an
+external core.
+
 ```text
 Omarchy shell
     │

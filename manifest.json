@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.lijiawei0305-pixel.mihomo",
   "name": "Mihomo",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "author": "lijiawei0305-pixel",
   "license": "MIT",
   "description": "Omarchy Mihomo client: optional profile management, subscriptions, nodes, system proxy, TUN and diagnostics, with advanced core controls.",

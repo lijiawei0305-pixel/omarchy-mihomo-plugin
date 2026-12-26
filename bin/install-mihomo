@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+# Install an official Mihomo release only after an explicit user action. The
+# binary lives in the user's data directory and never replaces a system core.
+
+REPO="${OMARCHY_MIHOMO_REPO:-MetaCubeX/mihomo}"
+DATA_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-mihomo"
+CORE_BIN_DIR="${OMARCHY_MIHOMO_CORE_BIN_DIR:-$DATA_ROOT/core/bin}"
+CORE_BINARY="$CORE_BIN_DIR/mihomo"
+METADATA="$CORE_BIN_DIR/metadata"
+LOCK_FILE="$CORE_BIN_DIR/.install.lock"
+TMP_ROOT="${TMPDIR:-/tmp}"
+
+json_string() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  value="${value//$'\n'/\\n}"
+  value="${value//$'\r'/\\r}"
+  value="${value//$'\t'/\\t}"
+  printf '"%s"' "$value"
+}
+
+fail() {
+  printf '%s\n' "$1" >&2
+  exit 1
+}
+
+external_binary() {
+  local candidate
+  if [[ -n "${MIHOMO_BIN:-}" ]]; then
+    if [[ "${MIHOMO_BIN}" == */* && -x "${MIHOMO_BIN}" ]]; then
+      printf '%s' "${MIHOMO_BIN}"
+      return 0
+    fi
+    candidate="$(command -v -- "${MIHOMO_BIN}" 2>/dev/null || true)"
+    if [[ -x "$candidate" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  fi
+  for candidate in mihomo mihomo-alpha verge-mihomo clash-meta; do
+    candidate="$(command -v -- "$candidate" 2>/dev/null || true)"
+    if [[ -x "$candidate" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+platform_architecture() {
+  case "$(uname -m)" in
+    x86_64|amd64) printf 'amd64' ;;
+    aarch64|arm64) printf 'arm64' ;;
+    armv7l|armv7) printf 'armv7' ;;
+    i386|i686) printf '386' ;;
+    riscv64) printf 'riscv64' ;;
+    ppc64le) printf 'ppc64le' ;;
+    s390x) printf 's390x' ;;
+    *) return 1 ;;
+  esac
+}
+
+curl_args=(
+  --disable --fail --silent --show-error --location
+  --proto '=https' --proto-redir '=https' --max-time 60 --retry 2
+  --header 'Accept: application/vnd.github+json'
+)
+
+architecture="$(platform_architecture)" || fail "unsupported architecture: $(uname -m)"
+if [[ -n "${OMARCHY_MIHOMO_VERSION:-}" ]]; then
+  version="${OMARCHY_MIHOMO_VERSION#v}"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "invalid Mihomo version"
+  release_url="https://api.github.com/repos/$REPO/releases/tags/v$version"
+else
+  release_url="https://api.github.com/repos/$REPO/releases/latest"
+fi
+[[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || fail "invalid Mihomo repository"
+
+mkdir -p "$CORE_BIN_DIR"
+chmod 700 "$CORE_BIN_DIR"
+exec 9>"$LOCK_FILE"
+flock -w 30 9 || fail "another Mihomo installation is in progress"
+
+# Re-check after taking the lock. A system package or another setup process
+# may have installed a core while the panel was open.
+if existing="$(external_binary 2>/dev/null || true)" && [[ -n "$existing" ]]; then
+  printf '{"ok":true,"installed":false,"reason":"existing-core","path":%s}\n' "$(json_string "$existing")"
+  exit 0
+fi
+
+if [[ -x "$CORE_BINARY" ]]; then
+  printf '{"ok":true,"installed":false,"reason":"plugin-core","path":%s}\n' "$(json_string "$CORE_BINARY")"
+  exit 0
+fi
+
+work="$(mktemp -d "$TMP_ROOT/omarchy-mihomo-install.XXXXXX")"
+cleanup() { rm -rf "$work"; }
+trap cleanup EXIT
+
+release_json="$(curl "${curl_args[@]}" "$release_url")" || fail "could not read the Mihomo release metadata"
+tag="$(printf '%s\n' "$release_json" | awk '!found && /"tag_name"[[:space:]]*:/ { sub(/.*"tag_name"[[:space:]]*:[[:space:]]*"/, ""); sub(/".*/, ""); print; found = 1 }')"
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Mihomo release metadata has no stable version"
+version="${tag#v}"
+asset="mihomo-linux-${architecture}-v${version}.gz"
+digest="$(printf '%s\n' "$release_json" | awk -v wanted="\"name\": \"$asset\"" '
+  index($0, wanted) && !found { found = 1; next }
+  found && !done && /"digest"[[:space:]]*:/ {
+    sub(/.*"digest"[[:space:]]*:[[:space:]]*"sha256:/, "")
+    sub(/".*/, "")
+    print
+    done = 1
+  }
+  found && !done && /"name"[[:space:]]*:/ { found = 0 }
+')"
+[[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || fail "Mihomo release metadata has no asset digest"
+
+asset_url="https://github.com/$REPO/releases/download/$tag/$asset"
+compressed="$work/$asset"
+curl "${curl_args[@]}" -o "$compressed" "$asset_url" || fail "could not download Mihomo $tag"
+actual="$(sha256sum "$compressed" | awk '{print $1}')"
+[[ "$actual" == "$digest" ]] || fail "Mihomo download checksum mismatch"
+gzip -t "$compressed" || fail "Mihomo download is not a valid gzip archive"
+
+candidate="$work/mihomo"
+gzip -dc "$compressed" > "$candidate" || fail "could not unpack Mihomo"
+chmod 700 "$candidate"
+version_output="$("$candidate" -v 2>&1 || true)"
+[[ "$version_output" == *"Mihomo"* && "$version_output" == *"v$version"* ]] \
+  || fail "downloaded file is not Mihomo $tag"
+
+staged="$(mktemp "$CORE_BIN_DIR/.mihomo.XXXXXX")"
+chmod 700 "$staged"
+cp "$candidate" "$staged"
+mv -fT "$staged" "$CORE_BINARY"
+
+metadata_stage="$(mktemp "$CORE_BIN_DIR/.metadata.XXXXXX")"
+printf 'version=%s\nasset=%s\nsha256=%s\nsource=https://github.com/%s\n' \
+  "$version" "$asset" "$actual" "$REPO" > "$metadata_stage"
+chmod 600 "$metadata_stage"
+mv -fT "$metadata_stage" "$METADATA"
+
+printf '{"ok":true,"installed":true,"version":%s,"path":%s}\n' \
+  "$(json_string "$version")" "$(json_string "$CORE_BINARY")"
+

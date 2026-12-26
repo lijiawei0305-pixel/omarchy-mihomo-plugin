@@ -22,10 +22,11 @@ omarchy bar move io.github.lijiawei0305-pixel.mihomo --section right
 ```
 
 That clones the repo, validates `manifest.json`, and enables the plugin. Plugin
-installation does not run an installer and does not ask for elevated privileges.
-The plugin does not install Mihomo. Profile management is optional; first-time
-setup can reuse a reachable core or start a plugin-owned service around an
-already installed Mihomo binary.
+installation does not run an installer, download a core, or ask for elevated
+privileges. If no Mihomo core is detected, the first-time setup card offers an
+explicit **Install Mihomo** action. Profile management is optional. Setup can
+reuse a reachable core or start a plugin-owned service around an already
+installed binary.
 
 ## Remove
 
@@ -39,19 +40,37 @@ if you want it gone.
 
 ## Dependencies
 
-- `bash` and `curl` for the controller, plus `flock` (util-linux) for system proxy changes
+- `bash`, `curl`, `gzip`, `sha256sum`, and `awk` for the controller and
+  explicit core installation, plus `flock` (util-linux) for system proxy changes
 - A running [mihomo](https://github.com/MetaCubeX/mihomo) core with its
-  external controller enabled (the default). Managed TUN defaults and the
+  external controller enabled (the default), or a first-time setup that
+  installs the official core after you click **Install Mihomo**. Managed TUN defaults and the
   `mips` stack, `dns-mode`, `congestion-controller`, and
   `fake-ip-disable-mapping` options are tested with Mihomo **v1.19.36**. Older cores
   can still be used in Raw Config mode; set TUN `stack` to `gvisor` if the
   running core does not support `mips`.
 
-The plugin does not install Mihomo. Raw Config mode does not write your yaml;
+Raw Config mode does not write your yaml;
 managed profiles keep source YAML and generated runtime configuration
 separately. It can switch **system proxy** (desktop + session environment) and
 **TUN** from the Home page. Those two toggles are independent: turning one off
 does not change the other.
+
+### Core installation and existing cores
+
+The panel always prefers a reachable controller and binaries already supplied
+through `MIHOMO_BIN` or the normal system `PATH`. Existing system binaries,
+services, configuration files, API secrets, and TUN capabilities are left in
+place. The install action is only offered when no supported core is found.
+
+An explicitly installed core is stored at
+`${XDG_DATA_HOME:-~/.local/share}/omarchy-mihomo/core/bin/mihomo` with a small
+metadata file beside it. The installer downloads the official MetaCubeX
+release over HTTPS, verifies the GitHub asset SHA-256 digest, checks the
+architecture and version, and installs atomically. It never writes `/usr/bin`,
+uses `sudo`, or starts a second service beside an existing core. Repeating the
+action reuses the plugin-owned binary. Existing external cores are not
+automatically upgraded.
 
 ## Managed Profiles
 
@@ -247,6 +266,7 @@ go -C manager test ./...
 go -C manager vet ./...
 ./tests/integration.sh
 ./tests/bootstrap.sh
+./tests/mihomo-install.sh
 ./tests/sysproxy.sh
 ./tests/provider-nodes.sh
 ./tests/security-regressions.sh

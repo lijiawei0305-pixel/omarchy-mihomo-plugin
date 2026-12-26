@@ -11,6 +11,7 @@ trap 'rm -rf "$TMP"' EXIT
 FAKE="$TMP/fake"
 mkdir -p "$FAKE"
 export XDG_CONFIG_HOME="$TMP/config"
+export XDG_DATA_HOME="$TMP/data"
 export MIHOMO_CTL="$FAKE/mihomo-ctl"
 export MIHOMO_SETUP_ATTEMPTS=1
 export FAKE_READY="$TMP/ready"

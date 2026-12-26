@@ -29,6 +29,8 @@ jobs:
         run: ./tests/integration.sh
       - name: Bootstrap setup tests
         run: ./tests/bootstrap.sh
+      - name: Mihomo installer tests
+        run: ./tests/mihomo-install.sh
       - name: System Proxy contract tests
         run: ./tests/sysproxy.sh
       - name: Provider node regression tests

@@ -176,7 +176,7 @@ Item {
         Row {
           spacing: Style.space(8)
           Button {
-            visible: root.svc && root.svc.setupState !== "needs-core" && root.svc.setupState !== "needs-profile"
+            visible: root.svc && root.svc.setupState !== "needs-profile"
             text: root.svc ? root.svc.setupButtonText : "Set up Mihomo"
             enabled: root.svc && !root.svc.setupLoading && !root.svc.managerInstalling
             onClicked: root.svc.setup()

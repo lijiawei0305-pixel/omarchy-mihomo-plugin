@@ -8,6 +8,8 @@ set -u
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_ROOT="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-mihomo"
 CORE_HOME="${OMARCHY_MIHOMO_CORE_HOME:-$CONFIG_ROOT/core}"
+CORE_BIN_DIR="${OMARCHY_MIHOMO_CORE_BIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-mihomo/core/bin}"
+PLUGIN_CORE_BINARY="$CORE_BIN_DIR/mihomo"
 BOOTSTRAP_CONFIG="$CORE_HOME/config.yaml"
 SERVICE_DIR="${OMARCHY_MIHOMO_SYSTEMD_USER_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}"
 SERVICE_FILE="$SERVICE_DIR/omarchy-mihomo.service"
@@ -43,6 +45,12 @@ binary_path() {
       return 0
     fi
   done
+  # Keep system and user-managed cores ahead of the plugin-owned fallback.
+  # This path is only considered after every normal command lookup fails.
+  if [[ -x "$PLUGIN_CORE_BINARY" ]]; then
+    printf '%s' "$PLUGIN_CORE_BINARY"
+    return 0
+  fi
   return 1
 }
 
@@ -388,7 +396,8 @@ setup() {
 
 case "${1:-status}" in
   status) status ;;
+  install-core) exec /usr/bin/bash "$SELF_DIR/install-mihomo" ;;
   setup) setup ;;
   preflight) preflight "${@:2}" ;;
-  *) emit_failure "invalid-command" "Usage: mihomo-setup [status|setup|preflight]"; exit 2 ;;
+  *) emit_failure "invalid-command" "Usage: mihomo-setup [status|setup|install-core|preflight]"; exit 2 ;;
 esac
