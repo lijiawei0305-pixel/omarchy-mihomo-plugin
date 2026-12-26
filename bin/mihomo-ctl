@@ -62,21 +62,29 @@ yaml_value() {
 
 load_override() {
   [[ -r "$CONFIG_FILE" ]] || return 1
-  local key value
+  local key value socket="" address="" secret=""
   while IFS='=' read -r key value; do
     key="$(trim "${key:-}")"
     [[ -z "$key" || "$key" == \#* ]] && continue
     value="$(trim "${value:-}")"
     case "$key" in
-      socket) SOCKET="$value" ;;
-      endpoint|address) ADDRESS="$(normalize_address "$value")" ;;
-      secret) SECRET="$value" ;;
+      socket) socket="$value" ;;
+      endpoint|address) address="$(normalize_address "$value")" ;;
+      secret) secret="$value" ;;
     esac
   done < "$CONFIG_FILE"
-  if [[ -n "$SOCKET" || -n "$ADDRESS" ]]; then
+  if [[ -n "$socket" || -n "$address" ]]; then
+    # Do not send a discovered core's credentials to a different controller.
+    if [[ ( -n "$socket" && "$socket" != "$SOCKET" ) || ( -z "$socket" && "$address" != "$ADDRESS" ) ]]; then
+      SECRET=""
+    fi
+    SOCKET="$socket"
+    ADDRESS="$address"
     SOURCE="config:$CONFIG_FILE"
+    SECRET="${secret:-$SECRET}"
     return 0
   fi
+  [[ -z "$secret" ]] || SECRET="$secret"
   return 1
 }
 
@@ -194,9 +202,19 @@ load_ui() {
   esac
 }
 
+# Readers poll independently of the writer. Publish complete files only.
+write_atomic() (
+  local path="$1" staged
+  shift
+  umask 077
+  mkdir -p "${path%/*}/.tmp" || return 1
+  staged="$(mktemp "${path%/*}/.tmp/mihomo-XXXXXXXX")" || return 1
+  trap 'rm -f "$staged"; rmdir "${path%/*}/.tmp" 2>/dev/null || true' EXIT
+  "$@" > "$staged" && mv -fT "$staged" "$path"
+)
+
 save_ui() {
-  mkdir -p "$(dirname "$UI_FILE")"
-  printf 'language = %s\nsysproxy = %s\n' "$UI_LANGUAGE" "$UI_SYSPROXY" > "$UI_FILE"
+  write_atomic "$UI_FILE" printf 'language = %s\nsysproxy = %s\n' "$UI_LANGUAGE" "$UI_SYSPROXY"
 }
 
 read_language() {
@@ -209,170 +227,11 @@ read_language() {
 DEFAULT_BYPASS="localhost,127.0.0.1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,::1"
 DEFAULT_BYPASS_GVARIANT="['localhost', '127.0.0.1', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '::1']"
 
-unquote_gsettings() {
-  local s="$1"
-  s="${s#\'}"; s="${s%\'}"
-  s="${s#\"}"; s="${s%\"}"
-  printf '%s' "$s"
-}
-
-gsettings_available() {
-  command -v gsettings >/dev/null 2>&1 \
-    && gsettings get org.gnome.system.proxy mode >/dev/null 2>&1
-}
-
-dconf_write() {
-  command -v dconf >/dev/null 2>&1 || return 0
-  dconf write "$1" "$2" >/dev/null 2>&1 || true
-}
-
-# Same backends Clash Verge uses on Linux: gsettings + dconf. Hyprland /
-# Omarchy also honours the systemd user environment, so we write that too.
-sysproxy_set_gsettings() {
-  local host="$1" port="$2"
-  gsettings set org.gnome.system.proxy.http host "$host" || return 1
-  gsettings set org.gnome.system.proxy.http port "$port" || return 1
-  gsettings set org.gnome.system.proxy.https host "$host" || return 1
-  gsettings set org.gnome.system.proxy.https port "$port" || return 1
-  gsettings set org.gnome.system.proxy.socks host "$host" || return 1
-  gsettings set org.gnome.system.proxy.socks port "$port" || return 1
-  gsettings set org.gnome.system.proxy ignore-hosts "$DEFAULT_BYPASS_GVARIANT" || return 1
-  gsettings set org.gnome.system.proxy mode "'manual'" || return 1
-  dconf_write /system/proxy/http/host "'${host}'"
-  dconf_write /system/proxy/http/port "$port"
-  dconf_write /system/proxy/https/host "'${host}'"
-  dconf_write /system/proxy/https/port "$port"
-  dconf_write /system/proxy/socks/host "'${host}'"
-  dconf_write /system/proxy/socks/port "$port"
-  dconf_write /system/proxy/ignore-hosts "$DEFAULT_BYPASS_GVARIANT"
-  dconf_write /system/proxy/mode "'manual'"
-  return 0
-}
-
-sysproxy_clear_gsettings() {
-  gsettings set org.gnome.system.proxy mode "'none'" || return 1
-  dconf_write /system/proxy/mode "'none'"
-  return 0
-}
-
 ENV_DROPIN="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/99-mihomo-proxy.conf"
-
-sysproxy_write_dropin() {
-  local host="$1" port="$2"
-  local http="http://${host}:${port}"
-  local socks="socks5://${host}:${port}"
-  mkdir -p "$(dirname "$ENV_DROPIN")"
-  cat >"$ENV_DROPIN" <<EOF
-http_proxy=${http}
-https_proxy=${http}
-HTTP_PROXY=${http}
-HTTPS_PROXY=${http}
-ALL_PROXY=${socks}
-all_proxy=${socks}
-NO_PROXY=${DEFAULT_BYPASS}
-no_proxy=${DEFAULT_BYPASS}
-EOF
-}
-
-sysproxy_remove_dropin() {
-  rm -f "$ENV_DROPIN"
-}
-
-sysproxy_set_env() {
-  local host="$1" port="$2"
-  local http="http://${host}:${port}"
-  local socks="socks5://${host}:${port}"
-  sysproxy_write_dropin "$host" "$port"
-  systemctl --user set-environment \
-    "http_proxy=${http}" "https_proxy=${http}" \
-    "HTTP_PROXY=${http}" "HTTPS_PROXY=${http}" \
-    "all_proxy=${socks}" "ALL_PROXY=${socks}" \
-    "no_proxy=${DEFAULT_BYPASS}" "NO_PROXY=${DEFAULT_BYPASS}" \
-    >/dev/null 2>&1 || return 1
-  export http_proxy="$http" https_proxy="$http" HTTP_PROXY="$http" HTTPS_PROXY="$http"
-  export all_proxy="$socks" ALL_PROXY="$socks" no_proxy="$DEFAULT_BYPASS" NO_PROXY="$DEFAULT_BYPASS"
-  if command -v dbus-update-activation-environment >/dev/null 2>&1; then
-    dbus-update-activation-environment --systemd \
-      http_proxy https_proxy HTTP_PROXY HTTPS_PROXY \
-      all_proxy ALL_PROXY no_proxy NO_PROXY >/dev/null 2>&1 || true
-  fi
-  return 0
-}
-
-sysproxy_clear_env() {
-  # Drop-in must go first: environment.d re-fills the manager after an
-  # unset. And unset-environment itself does not stick on this host —
-  # empty set-environment does.
-  sysproxy_remove_dropin
-  systemctl --user set-environment \
-    http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= \
-    all_proxy= ALL_PROXY= no_proxy= NO_PROXY= \
-    >/dev/null 2>&1 || return 1
-  unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY
-  return 0
-}
-
-sysproxy_read_env() {
-  local line url
-  while IFS= read -r line; do
-    case "$line" in
-      HTTP_PROXY=*|http_proxy=*)
-        url="${line#*=}"
-        [[ -z "$url" ]] && continue
-        url="${url#*://}"
-        SYSPROXY_ENV_HOST="${url%%:*}"
-        SYSPROXY_ENV_PORT="${url##*:}"
-        [[ -n "$SYSPROXY_ENV_HOST" && "$SYSPROXY_ENV_PORT" =~ ^[1-9][0-9]*$ ]] && return 0
-        ;;
-    esac
-  done < <(systemctl --user show-environment 2>/dev/null)
-  return 1
-}
-
-sysproxy_status_json() {
-  local enabled=false host="" port=0 backend="none"
-  if gsettings_available; then
-    local mode
-    mode="$(unquote_gsettings "$(gsettings get org.gnome.system.proxy mode 2>/dev/null)")"
-    if [[ "$mode" == "manual" ]]; then
-      host="$(unquote_gsettings "$(gsettings get org.gnome.system.proxy.http host 2>/dev/null)")"
-      port="$(gsettings get org.gnome.system.proxy.http port 2>/dev/null)"
-      [[ "$port" =~ ^[0-9]+$ ]] || port=0
-      enabled=true
-      backend="gsettings"
-    fi
-  fi
-  if [[ "$enabled" != true ]] && sysproxy_read_env; then
-    host="$SYSPROXY_ENV_HOST"
-    port="$SYSPROXY_ENV_PORT"
-    enabled=true
-    backend="env"
-  fi
-  load_ui
-  printf '{"enabled":%s,"host":%s,"port":%s,"backend":%s,"wanted":%s}' \
-    "$enabled" \
-    "$(json_string "$host")" \
-    "${port:-0}" \
-    "$(json_string "$backend")" \
-    "$([[ "$UI_SYSPROXY" == on ]] && printf 'true' || printf 'false')"
-}
-
-# Read one numeric top-level field from Mihomo's /configs response. The
-# controller endpoint is JSON, but keeping this client dependency-free avoids
-# making jq/python part of the plugin contract.
-json_number_field() {
-  local json="$1" key="$2"
-  printf '%s' "$json" | sed -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" | head -n1
-}
-
-tcp_listener_ready() {
-  local port="$1"
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 2 /usr/bin/bash -c "exec 3<>/dev/tcp/127.0.0.1/${port}" >/dev/null 2>&1
-  else
-    /usr/bin/bash -c "exec 3<>/dev/tcp/127.0.0.1/${port}" >/dev/null 2>&1
-  fi
-}
+PROXY_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-mihomo/sysproxy"
+PROXY_SETTINGS=(http.host http.port https.host https.port socks.host socks.port http.use-authentication ignore-hosts mode)
+PROXY_ENV=(http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy NO_PROXY no_proxy)
+declare -A current=() original=() target=() missing_env=()
 
 sysproxy_host_is_local() {
   case "$1" in
@@ -381,38 +240,309 @@ sysproxy_host_is_local() {
   esac
 }
 
+sysproxy_port_valid() {
+  [[ "$1" =~ ^[1-9][0-9]{0,4}$ && "$1" -le 65535 ]]
+}
+
+sysproxy_target() {
+  local host="$1" port="$2" protocol name
+  target=([host]="$host" [port]="$port" [mode]="'manual'" [ignore-hosts]="$DEFAULT_BYPASS_GVARIANT" [http.use-authentication]=false)
+  for protocol in http https socks; do
+    target[$protocol.host]="'$host'"
+    target[$protocol.port]="$port"
+  done
+  [[ "$host" == ::1 ]] && host='[::1]'
+  for name in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; do target[$name]="http://$host:$port"; done
+  for name in ALL_PROXY all_proxy; do target[$name]="socks5://$host:$port"; done
+  for name in NO_PROXY no_proxy; do target[$name]="$DEFAULT_BYPASS"; done
+}
+
+sysproxy_dropin() {
+  local name
+  for name in "${PROXY_ENV[@]}"; do printf '%s=%s\n' "$name" "${target[$name]}"; done
+}
+
+sysproxy_dropin_matches() {
+  [[ -f "$ENV_DROPIN" && ! -L "$ENV_DROPIN" && "$(<"$ENV_DROPIN")" == "$(sysproxy_dropin)" ]]
+}
+
+sysproxy_write_dropin() {
+  [[ -v original[http_proxy] ]] || return 0
+  write_atomic "$ENV_DROPIN" sysproxy_dropin
+}
+
+sysproxy_read() {
+  local key schema text line value
+  current=()
+  missing_env=()
+  if value="$(gsettings get org.gnome.system.proxy mode 2>/dev/null)"; then
+    current[mode]="$value"
+    for key in "${PROXY_SETTINGS[@]}"; do
+      [[ "$key" != mode ]] || continue
+      if [[ "${1:-}" == status && -f "$PROXY_STATE" && "$key" != *.host && "$key" != *.port ]]; then continue; fi
+      schema=org.gnome.system.proxy
+      [[ "$key" == *.* ]] && schema+=".${key%.*}"
+      current[$key]="$(gsettings get "$schema" "${key##*.}" 2>/dev/null)" || return 1
+    done
+  fi
+  if text="$(systemctl --user show-environment 2>/dev/null)"; then
+    for key in "${PROXY_ENV[@]}"; do
+      current[$key]=""
+      missing_env[$key]=1
+    done
+    while IFS= read -r line; do
+      key="${line%%=*}"
+      case "$key" in
+        http_proxy|https_proxy|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|all_proxy|NO_PROXY|no_proxy)
+          value="${line#*=}"
+          # systemctl quotes values containing spaces using ANSI-C quoting.
+          if [[ "$value" == \$\'*\' ]]; then printf -v value '%b' "${value:2:-1}"; fi
+          current[$key]="$value"
+          unset "missing_env[$key]" ;;
+      esac
+    done <<< "$text"
+  fi
+}
+
+# Persist only the fields we change, for as long as this plugin owns them.
+# Never evaluate proxy values as shell code, including when restoring them.
+sysproxy_state() {
+  local key
+  for key in "${!original[@]}"; do
+    printf '%s=%s\0' "$key" "${original[$key]}" || return 1
+  done
+}
+
+sysproxy_load() {
+  local line host port key protocol
+  original=()
+  if [[ -f "$PROXY_STATE" ]]; then
+    while IFS= read -r -d '' line; do
+      original[${line%%=*}]="${line#*=}"
+    done < "$PROXY_STATE"
+    host="${original[host]:-}"
+    port="${original[port]:-}"
+    sysproxy_host_is_local "$host" && sysproxy_port_valid "$port" || fail 'invalid system proxy state'
+    sysproxy_target "$host" "$port"
+    return 0
+  fi
+
+  # Older versions stored only sysproxy=on. Require their local endpoint
+  # and bypass signature before assuming ownership of any desktop settings.
+  [[ "$UI_SYSPROXY" == on ]] || return 1
+  line="${current[http_proxy]:-}"
+  if [[ -f "$ENV_DROPIN" ]]; then IFS= read -r line < "$ENV_DROPIN"; fi
+  if [[ "$line" == *http://* ]]; then
+    host="${line##*http://}"
+    host="${host%:*}"
+    port="${line##*:}"
+  else
+    for protocol in http https socks; do
+      host="${current[$protocol.host]:-}"
+      host="${host//\'/}"
+      port="${current[$protocol.port]:-}"
+      sysproxy_host_is_local "$host" && sysproxy_port_valid "$port" && break
+    done
+  fi
+  sysproxy_host_is_local "$host" && sysproxy_port_valid "$port" || return 1
+  sysproxy_target "$host" "$port"
+  if [[ "${current[mode]:-}" == "'manual'" && "${current[ignore-hosts]:-}" == "$DEFAULT_BYPASS_GVARIANT" ]]; then
+    for protocol in http https socks; do
+      sysproxy_desktop_matches "$protocol" || continue
+      original[mode]="'none'"
+      original[$protocol.host]="''"
+    done
+  fi
+  if sysproxy_dropin_matches ||
+     [[ "${current[http_proxy]:-}" == "${target[http_proxy]}" && "${current[no_proxy]:-}" == "$DEFAULT_BYPASS" ]]; then
+    for key in "${PROXY_ENV[@]}"; do original[$key]=""; done
+  fi
+  [[ ${#original[@]} -gt 0 ]]
+}
+
+sysproxy_desktop_matches() {
+  local protocol="$1"
+  [[ "${current[$protocol.host]:-}" == "${target[$protocol.host]}" &&
+     "${current[$protocol.port]:-}" == "${target[$protocol.port]}" ]]
+}
+
+sysproxy_env_matches() {
+  local key
+  for key in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy; do
+    [[ -v original[$key] && "${current[$key]:-}" == "${target[$key]}" ]] && return 0
+  done
+  return 1
+}
+
+sysproxy_status_json() {
+  local enabled=false host="" port=0 backend=none wanted=false
+  load_ui
+  if [[ "$UI_SYSPROXY" == on || -f "$PROXY_STATE" ]]; then
+    wanted=true
+    sysproxy_read status
+    if sysproxy_load; then
+      if [[ -v original[mode] && "${current[mode]:-}" == "'manual'" ]] &&
+         { sysproxy_desktop_matches http || sysproxy_desktop_matches https || sysproxy_desktop_matches socks; }; then
+        backend=gsettings
+      elif sysproxy_env_matches; then
+        backend=env
+      fi
+      if [[ "$backend" != none ]]; then
+        enabled=true
+        host="${target[host]}"
+        port="${target[port]}"
+      fi
+    fi
+  fi
+  printf '{"enabled":%s,"host":%s,"port":%s,"backend":%s,"wanted":%s}' \
+    "$enabled" "$(json_string "$host")" "$port" "$(json_string "$backend")" "$wanted"
+}
+
+# Verify the two backends before mirroring changes to D-Bus activation.
+# Both gsettings and systemctl can exit successfully without persisting.
+sysproxy_write() {
+  local -n values="$1"
+  shift
+  local key schema
+  local -a assignments=()
+  for key in "${PROXY_SETTINGS[@]}"; do
+    [[ -v values[$key] && "${current[$key]:-}" != "${values[$key]}" ]] || continue
+    schema=org.gnome.system.proxy
+    [[ "$key" == *.* ]] && schema+=".${key%.*}"
+    gsettings set "$schema" "${key##*.}" "${values[$key]}" >/dev/null 2>&1 || return 1
+  done
+  # Unset originally absent keys. On managers that refill them from
+  # environment.d, the comparison below falls back to an empty override.
+  if (( $# )) && systemctl --user unset-environment "$@" >/dev/null 2>&1; then
+    sysproxy_read || return 1
+  fi
+  for key in "${PROXY_ENV[@]}"; do
+    [[ -v values[$key] && "${current[$key]:-}" != "${values[$key]}" ]] || continue
+    assignments+=("$key=${values[$key]}")
+  done
+  if (( ${#assignments[@]} )); then
+    systemctl --user set-environment "${assignments[@]}" >/dev/null 2>&1 || return 1
+  fi
+  sysproxy_read || return 1
+  for key in "${!values[@]}"; do
+    [[ -v current[$key] && "${current[$key]}" == "${values[$key]}" ]] || return 1
+  done
+  if [[ -v original[http_proxy] && -v current[http_proxy] ]] && command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    # D-Bus cannot unset variables. Mirror the entire resulting environment,
+    # including external changes made while the proxy was active.
+    assignments=()
+    for key in "${PROXY_ENV[@]}"; do assignments+=("$key=${current[$key]}"); done
+    dbus-update-activation-environment "${assignments[@]}" >/dev/null 2>&1 || true
+  fi
+}
+
+# Restore only settings still owned by the plugin. Preserve an endpoint
+# changed by another client even when one half of its host/port pair matches.
+sysproxy_restore() {
+  local key missing=0
+  local -A restore=() previous=()
+  local -a unset_keys=()
+  # Remove the drop-in before clearing the session so environment.d cannot
+  # repopulate it.
+  if [[ -v original[http_proxy] ]] && sysproxy_dropin_matches; then
+    rm -f "$ENV_DROPIN" || return 1
+  fi
+  for key in "${PROXY_SETTINGS[@]}" "${PROXY_ENV[@]}"; do
+    [[ -v original[$key] ]] || continue
+    if [[ ! -v current[$key] ]]; then missing=1; continue; fi
+    [[ "${current[$key]}" == "${target[$key]}" ]] || continue
+    case "$key" in
+      mode) sysproxy_desktop_matches http && sysproxy_desktop_matches https && sysproxy_desktop_matches socks || continue ;;
+      http.use-authentication) sysproxy_desktop_matches http || continue ;;
+      *.host|*.port) sysproxy_desktop_matches "${key%.*}" || continue ;;
+    esac
+    [[ -v original[missing.$key] ]] && unset_keys+=("$key")
+    restore[$key]="${original[$key]}"
+    previous[$key]="${current[$key]}"
+  done
+  if ! sysproxy_write restore "${unset_keys[@]}"; then
+    sysproxy_read && sysproxy_write previous
+    return 1
+  fi
+  (( missing == 0 )) || return 1
+  rm -f "$PROXY_STATE"
+}
+
+# Read one numeric field from Mihomo's /configs response without jq/python.
 sysproxy_preflight() {
-  local port="$1" configs mixed
-  configs="$(request GET /configs)"
-  mixed="$(json_number_field "$configs" "mixed-port")"
+  local host="$1" port="$2" configs mixed
+  configs="$(request GET /configs)" || { printf '%s\n' "$configs"; exit 1; }
+  mixed="$(printf '%s' "$configs" | sed -n 's/.*"mixed-port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*[,}].*/\1/p' | head -n1)"
   [[ "$mixed" == "$port" ]] || fail "system proxy requires Mihomo mixed-port $port"
-  tcp_listener_ready "$port" || fail "Mihomo is not listening on mixed-port $port"
+  timeout 2 /usr/bin/bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$host" "$port" >/dev/null 2>&1 || fail "Mihomo is not listening on mixed-port $port"
+}
+
+lock_preferences() {
+  umask 077
+  mkdir -p "${PROXY_STATE%/*}" || fail 'cannot create system proxy state directory'
+  exec 9<"${PROXY_STATE%/*}" || fail 'cannot open system proxy state directory'
+  flock -w 10 9 || fail 'another system proxy operation is in progress'
+  [[ ! -L "$PROXY_STATE" ]] || fail 'invalid system proxy state path'
+  load_ui
 }
 
 sysproxy_apply() {
-  local host="$1" port="$2"
-  local ok=0
-  if gsettings_available && sysproxy_set_gsettings "$host" "$port"; then
-    ok=1
+  local host="$1" port="$2" key previous_host="" previous_port=""
+  local -A requested=() previous=()
+  lock_preferences
+  sysproxy_preflight "$host" "$port"
+  sysproxy_read || fail 'cannot read system proxy settings'
+  # Retarget in place. Switching ports must not briefly expose the old
+  # desktop configuration or lose it when the replacement cannot be applied.
+  if sysproxy_load; then
+    previous_host="${target[host]}"
+    previous_port="${target[port]}"
+    for key in "${PROXY_SETTINGS[@]}" "${PROXY_ENV[@]}"; do
+      if [[ -v original[$key] && "${current[$key]:-}" != "${target[$key]}" ]]; then
+        fail 'turn off the externally modified system proxy before re-enabling it'
+      fi
+    done
   fi
-  if sysproxy_set_env "$host" "$port"; then
-    ok=1
+  if [[ -e "$ENV_DROPIN" || -L "$ENV_DROPIN" ]]; then
+    [[ -v original[http_proxy] ]] && sysproxy_dropin_matches || fail 'system proxy environment file already exists'
   fi
-  [[ "$ok" -eq 1 ]] || fail "failed to apply system proxy (gsettings / env)"
-  load_ui
-  UI_SYSPROXY="on"
-  save_ui
+  [[ ${#current[@]} -gt 0 ]] || fail 'no system proxy backend available'
+  sysproxy_target "$host" "$port"
+  original[host]="$host"
+  original[port]="$port"
+  local -a initially_missing=("${!missing_env[@]}")
+  for key in "${initially_missing[@]}"; do original[missing.$key]=1; done
+  for key in "${!current[@]}"; do
+    [[ -v original[$key] ]] || original[$key]="${current[$key]}"
+    previous[$key]="${current[$key]}"
+    requested[$key]="${target[$key]}"
+  done
+  write_atomic "$PROXY_STATE" sysproxy_state || fail 'cannot save system proxy state'
+  UI_SYSPROXY=on
+  if ! sysproxy_write requested || ! sysproxy_write_dropin || ! save_ui; then
+    sysproxy_read && sysproxy_write previous "${initially_missing[@]}" || fail 'failed to restore system proxy, retry turning it off'
+    if [[ -n "$previous_host" ]]; then
+      original[host]="$previous_host"
+      original[port]="$previous_port"
+      sysproxy_target "$previous_host" "$previous_port"
+      write_atomic "$PROXY_STATE" sysproxy_state && sysproxy_write_dropin || fail 'cannot restore previous proxy state'
+    else
+      if [[ -v original[http_proxy] ]] && sysproxy_dropin_matches; then rm -f "$ENV_DROPIN"; fi
+      rm -f "$PROXY_STATE"
+    fi
+    fail 'failed to apply system proxy (gsettings / env)'
+  fi
   printf '{"ok":true,"host":%s,"port":%s}\n' "$(json_string "$host")" "$port"
 }
 
 sysproxy_clear() {
-  if gsettings_available; then
-    sysproxy_clear_gsettings || true
+  lock_preferences
+  sysproxy_read || fail 'cannot read system proxy settings'
+  if sysproxy_load; then
+    sysproxy_restore || fail 'failed to restore system proxy, retry turning it off'
   fi
-  sysproxy_clear_env || true
-  load_ui
-  UI_SYSPROXY="off"
-  save_ui
+  UI_SYSPROXY=off
+  save_ui || fail 'failed to save system proxy preference'
   printf '{"ok":true}\n'
 }
 
@@ -439,8 +569,13 @@ base_url() {
 # bounded request/response.
 curl_args() {
   local -n out="$1"
-  out=(--silent --show-error)
-  [[ -n "$SOCKET" ]] && out+=(--unix-socket "$SOCKET")
+  out=(--disable --silent --show-error)
+  # The session proxy may itself be Mihomo, or its old port after a reload.
+  if [[ -n "$SOCKET" ]]; then
+    out+=(--unix-socket "$SOCKET" --noproxy '*')
+  elif [[ "$ADDRESS" == localhost:* || "$ADDRESS" == 127.*:* || "$ADDRESS" == '[::1]:'* ]]; then
+    out+=(--noproxy '*')
+  fi
   [[ -n "$SECRET" ]] && out+=(--header "Authorization: Bearer $SECRET")
 }
 
@@ -550,7 +685,10 @@ fetch_bundle() {
   if [[ -n "$providers_pid" ]] && wait "$providers_pid"; then providers_ok=1; fi
   if [[ "$version_ok" -ne 1 || ! -s "$dir/version" ]]; then
     rm -rf "$dir"
-    fail "cannot reach mihomo (${SOURCE}: ${SOCKET:-$ADDRESS})"
+    # The desktop proxy remains controllable while the core is offline.
+    printf '{"error":%s,"sysproxy":%s}\n' \
+      "$(json_string "cannot reach mihomo (${SOURCE}: ${SOCKET:-$ADDRESS})")" "$(sysproxy_status_json)"
+    return 1
   fi
   version="$(cat "$dir/version")"
   configs=""
@@ -707,9 +845,9 @@ case "$command" in
       en|zh) ;;
       *) fail "language must be en or zh" ;;
     esac
-    load_ui
+    lock_preferences
     UI_LANGUAGE="$lang"
-    save_ui
+    save_ui || fail 'failed to save language preference'
     printf '{"language":%s}\n' "$(json_string "$lang")"
     ;;
 
@@ -727,8 +865,8 @@ case "$command" in
         port="${3:-}"
         [[ -n "$host" ]] || fail "sysproxy host required"
         sysproxy_host_is_local "$host" || fail "system proxy host must be local"
-        [[ "$port" =~ ^[1-9][0-9]*$ && "$port" -le 65535 ]] || fail "sysproxy port required"
-        sysproxy_preflight "$port"
+        sysproxy_port_valid "$port" || fail "sysproxy port required"
+        [[ "$host" == '[::1]' ]] && host='::1'
         sysproxy_apply "$host" "$port"
         ;;
       off)
