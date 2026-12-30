@@ -31,6 +31,10 @@ rg -q 'No rules match\.' "$ROOT/RulesPage.qml" || fail "rules empty-state has no
 # The startup TypeError was the unguarded else branch.
 rg -q ': \(root\.svc \? root\.svc\.t\("notConnected"\) : ""\)' "$ROOT/ProxiesPage.qml" \
   || fail "proxies empty-state calls t() when svc is null"
+rg -q 'function showPage\(' "$ROOT/MihomoPanel.qml" || fail "panel page switcher is missing"
+if rg -q 'function goto\b' "$ROOT"/*.qml; then
+  fail "QML reserved word goto is used as a function name"
+fi
 echo "    source contract ok"
 
 if ! command -v qml6 >/dev/null || ! command -v pkg-config >/dev/null || ! command -v c++ >/dev/null; then
@@ -48,7 +52,7 @@ cat > "$WORK/warnprobe.cpp" << 'EOF'
 #include <QQmlEngine>
 #include <QQmlComponent>
 #include <QQmlError>
-#include <QtLogging>
+#include <QtGlobal>
 #include <QTimer>
 int main(int argc, char **argv) {
     qInstallMessageHandler([](QtMsgType, const QMessageLogContext &, const QString &msg) {

@@ -299,6 +299,16 @@ assert_file_contains "$FAKE_LIVE_CONFIG" 'log-level: debug'
 assert_file_contains "$STORE/profiles/index.json" "$B_ID"
 $MANAGER profile select "$A_ID" >/dev/null
 assert_file_contains "$FAKE_LIVE_CONFIG" 'log-level: info'
+RUNTIME_JSON="$($MANAGER profile runtime "$A_ID")"
+python3 - "$RUNTIME_JSON" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+assert data["ok"] is True, data
+assert data["dnsEnable"] is True, data
+assert data["dnsMode"] == "fake-ip", data
+assert data["dnsFakeIp"] == "198.18.0.1/16", data
+assert "dns:" in data["runtime"], data
+PY
 
 fail_cmd profile delete "$A_ID"
 assert_file_contains "$TMP/fail.err" 'cannot delete the active profile'

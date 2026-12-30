@@ -38,7 +38,7 @@ Panel {
     : page === "diagnostics" ? diagnosticsPage
     : homePage
 
-  function goto(target) {
+  function showPage(target) {
     if (target !== "diagnostics" && pageOrder.indexOf(target) < 0) return
     if (page !== target) page = target
   }
@@ -69,7 +69,7 @@ Panel {
     function hide(): void { ServiceStore.currentPanel.close() }
     function toggle(): void { ServiceStore.currentPanel.toggle() }
 
-    function page(name: string): void { ServiceStore.currentPanel.goto(name) }
+    function page(name: string): void { ServiceStore.currentPanel.showPage(name) }
 
     function state(): string {
       var service = ServiceStore.panelService
@@ -175,12 +175,12 @@ Panel {
         else if (dx !== 0) root.cyclePage(dx)
       }
       onTextKey: function(text) {
-        if (text === "1") root.goto("home")
-        else if (text === "2") root.goto("profiles")
-        else if (text === "3") root.goto("proxies")
-        else if (text === "4") root.goto("connections")
-        else if (text === "5") root.goto("rules")
-        else if (text === "6") root.goto("config")
+        if (text === "1") root.showPage("home")
+        else if (text === "2") root.showPage("profiles")
+        else if (text === "3") root.showPage("proxies")
+        else if (text === "4") root.showPage("connections")
+        else if (text === "5") root.showPage("rules")
+        else if (text === "6") root.showPage("config")
         else if (text === "r" && root.svc) root.svc.refreshPage()
         else if (text === "/" && root.currentPage
                  && typeof root.currentPage.focusFilter === "function")
@@ -319,8 +319,8 @@ Panel {
           anchors.fill: parent
           visible: root.page === "home"
           svc: root.svc
-          openProfiles: function() { root.goto("profiles") }
-          openDiagnostics: function() { root.goto("diagnostics") }
+          openProfiles: function() { root.showPage("profiles") }
+          openDiagnostics: function() { root.showPage("diagnostics") }
           fg: root.fg
           fontFamily: root.fontFamily
         }
@@ -330,7 +330,7 @@ Panel {
           anchors.fill: parent
           visible: root.page === "profiles"
           svc: root.svc
-          openRules: function() { root.goto("rules") }
+          openRules: function() { root.showPage("rules") }
           fg: root.fg
           fontFamily: root.fontFamily
         }
@@ -359,7 +359,7 @@ Panel {
           visible: root.page === "connections"
           svc: root.svc
           addRuleForDomain: function(domain) {
-            root.goto("rules")
+            root.showPage("rules")
             rulesPage.openAddForDomain(domain, "domain-suffix")
           }
           fg: root.fg
@@ -467,7 +467,7 @@ Panel {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
-      onClicked: root.goto(nav.pageId)
+      onClicked: root.showPage(nav.pageId)
     }
 
     Rectangle {

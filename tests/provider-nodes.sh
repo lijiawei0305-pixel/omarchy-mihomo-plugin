@@ -95,7 +95,8 @@ const source = fs.readFileSync(process.argv[2] + '/Service.qml', 'utf8');
 const methods = ['encode', 'setIfChanged', 'sameStringList', 'isGroupName',
   'proxyFor', 'nodesOf', 'delayOf', 'applyCore', 'runNextTest', 'selectNode',
   'applySysproxy', 'maybeRefreshSysproxyPort', 'markDisconnected', 'setCaptureMode',
-  'setSysproxy', 'setTun', 'applyTunEnabled', 'requestTunPreflight', 'applyTunPreflight'];
+  'setSysproxy', 'setTun', 'applyTunEnabled', 'requestTunPreflight', 'applyTunPreflight',
+  'applyConfigInfo', 'applyDnsInfo', 'applyManagedRuntimeInfo', 'syncManagedConfigInfo'];
 const ctx = {
   proxies: {}, proxyProviderNames: {}, groupNames: [], delays: {},
   lastProxiesStamp: '', ready: true, testQueue: [], runner: '/test/mihomo-ctl',
@@ -103,7 +104,11 @@ const ctx = {
   skipNodeType: {Selector: true, URLTest: true, Direct: true, Reject: true},
   t: (...args) => args.join(' '),
   lastMixedPort: -1, activeProfile: '', setupRunner: '/test/mihomo-setup',
-  managerInstalled: false, tunPreflightProc: {}, tunBusy: false,
+  managerInstalled: false, managerRunner: '/test/mihomo-manager',
+  managerRuntimeInfoProc: {running: false, command: []},
+  dnsEnabled: false, dnsListen: '', dnsMode: '', dnsFakeIp: '',
+  configPath: '', configSize: 0, configMtime: 0, configLoading: false,
+  tunPreflightProc: {}, tunBusy: false,
   tunWritePending: false, tunPreflightLoading: false, sysproxyWritePending: false,
   get systemProxyPort() { return this.mixedPort; },
   enqueue: (args, note, kind) => { ctx.lastAction = args; ctx.lastKind = kind; },
@@ -244,4 +249,34 @@ ctx.setCaptureMode('off');
 assert.equal(ctx.lastKind, 'sysproxy-off');
 assert.deepEqual(Array.from(ctx.lastAction), ['sysproxy', 'off']);
 console.log('capture service tests: PASS');
+
+ctx.activeProfile = 'managed';
+ctx.managerInstalled = true;
+ctx.dnsEnabled = false;
+ctx.applyConfigInfo(JSON.stringify({
+  path: '/tmp/raw.yaml', size: 12, mtime: 1,
+  dnsEnable: false, dnsListen: '', dnsMode: '', dnsFakeIp: '',
+}));
+assert.equal(ctx.dnsEnabled, false);
+assert.equal(ctx.managerRuntimeInfoProc.running, true);
+assert.deepEqual(Array.from(ctx.managerRuntimeInfoProc.command),
+  ['/usr/bin/bash', '/test/mihomo-manager', 'profile', 'runtime', 'managed']);
+ctx.applyManagedRuntimeInfo({
+  ok: true, path: '/tmp/runtime.yaml', size: 34, mtime: 2,
+  dnsEnable: true, dnsListen: '127.0.0.1:1053', dnsMode: 'fake-ip', dnsFakeIp: '198.18.0.1/16',
+});
+assert.equal(ctx.configPath, '/tmp/runtime.yaml');
+assert.equal(ctx.dnsEnabled, true);
+assert.equal(ctx.dnsMode, 'fake-ip');
+assert.equal(ctx.dnsListen, '127.0.0.1:1053');
+assert.equal(ctx.dnsFakeIp, '198.18.0.1/16');
+ctx.activeProfile = '';
+ctx.applyConfigInfo(JSON.stringify({
+  path: '/tmp/raw.yaml', size: 12, mtime: 1,
+  dnsEnable: true, dnsListen: '127.0.0.1:1053', dnsMode: 'redir-host', dnsFakeIp: '',
+}));
+assert.equal(ctx.configPath, '/tmp/raw.yaml');
+assert.equal(ctx.dnsEnabled, true);
+assert.equal(ctx.dnsMode, 'redir-host');
+console.log('managed DNS overview tests: PASS');
 JS

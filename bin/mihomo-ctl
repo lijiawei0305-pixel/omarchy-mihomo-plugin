@@ -92,6 +92,32 @@ core_pid() {
   pgrep -x 'mihomo|mihomo-alpha|verge-mihomo|clash-meta|clash' 2>/dev/null | head -n1
 }
 
+# Mihomo accepts relative -f/-d values. Resolve them against the core's cwd so
+# configinfo, import-current, doctor, and secret discovery still work when this
+# helper is started from another directory.
+absolutize_from_pid() {
+  local pid="$1" path="$2" cwd resolved
+  [[ -n "$path" ]] || return 0
+  if [[ "$path" != /* ]]; then
+    cwd=""
+    if [[ -n "$pid" ]]; then
+      cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)"
+    fi
+    if [[ -n "$cwd" ]]; then
+      path="$cwd/$path"
+    else
+      printf '%s' "$path"
+      return 0
+    fi
+  fi
+  resolved="$(readlink -f -- "$path" 2>/dev/null || true)"
+  if [[ -n "$resolved" ]]; then
+    printf '%s' "$resolved"
+  else
+    printf '%s' "$path"
+  fi
+}
+
 load_from_core() {
   local pid args arg next
   pid="$(core_pid)"
@@ -113,6 +139,10 @@ load_from_core() {
     i=$((i + 1))
   done
 
+  CORE_FILE="$(absolutize_from_pid "$pid" "$CORE_FILE")"
+  CORE_DIR="$(absolutize_from_pid "$pid" "$CORE_DIR")"
+  SOCKET="$(absolutize_from_pid "$pid" "$SOCKET")"
+
   if [[ -n "$SOCKET" || -n "$ADDRESS" ]]; then
     SOURCE="process:$pid"
     # Flags win for the endpoint, but the secret usually still lives in the yaml.
@@ -124,7 +154,7 @@ load_from_core() {
   local candidate
   for candidate in "$CORE_FILE" "$CORE_DIR/config.yaml"; do
     [[ -n "$candidate" && -r "$candidate" ]] || continue
-    SOCKET="$(yaml_value "$candidate" external-controller-unix)"
+    SOCKET="$(absolutize_from_pid "$pid" "$(yaml_value "$candidate" external-controller-unix)")"
     ADDRESS="$(normalize_address "$(yaml_value "$candidate" external-controller)")"
     [[ -z "$SECRET" ]] && SECRET="$(yaml_value "$candidate" secret)"
     if [[ -n "$SOCKET" || -n "$ADDRESS" ]]; then

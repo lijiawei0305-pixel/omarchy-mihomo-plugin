@@ -1307,11 +1307,24 @@ Item {
     setIfChanged("configPath", String(data.path || ""))
     setIfChanged("configSize", Number(data.size || 0))
     setIfChanged("configMtime", Number(data.mtime || 0))
+    applyDnsInfo(data)
+    syncManagedConfigInfo()
+  }
+
+  function applyDnsInfo(data) {
+    if (!data || data.dnsEnable === undefined) return
     setIfChanged("dnsEnabled", data.dnsEnable === true)
     setIfChanged("dnsListen", String(data.dnsListen || ""))
     setIfChanged("dnsMode", String(data.dnsMode || ""))
     setIfChanged("dnsFakeIp", String(data.dnsFakeIp || ""))
-    syncManagedConfigInfo()
+  }
+
+  function applyManagedRuntimeInfo(data) {
+    if (!data || data.ok === false) return
+    setIfChanged("configPath", String(data.path || ""))
+    setIfChanged("configSize", Number(data.size || 0))
+    setIfChanged("configMtime", Number(data.mtime || 0))
+    applyDnsInfo(data)
   }
 
   function actionErrorMessage(raw) {
@@ -1906,10 +1919,7 @@ Item {
         if (root.activeProfile === "") return
         try {
           var data = JSON.parse(text)
-          if (!data.ok) return
-          root.configPath = String(data.path || "")
-          root.configSize = Number(data.size || 0)
-          root.configMtime = Number(data.mtime || 0)
+          root.applyManagedRuntimeInfo(data)
         } catch (e) {}
       }
     }

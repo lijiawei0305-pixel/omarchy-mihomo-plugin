@@ -37,6 +37,8 @@ jobs:
         run: ./tests/provider-nodes.sh
       - name: Security regression tests
         run: ./tests/security-regressions.sh
+      - name: Relative config path tests
+        run: ./tests/config-path.sh
       - name: Validate plugin manifest
         run: |
           if command -v omarchy >/dev/null 2>&1; then
