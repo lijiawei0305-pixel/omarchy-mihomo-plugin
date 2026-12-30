@@ -14,6 +14,7 @@ Item {
   property color valueColor: foreground
   property string fontFamily: Style.font.family
   property bool valueBold: false
+  property bool wrapValue: false
 
   implicitHeight: Math.max(labelText.implicitHeight, valueText.implicitHeight)
 
@@ -43,7 +44,8 @@ Item {
     font.pixelSize: Style.font.bodySmall
     font.bold: root.valueBold
     horizontalAlignment: Text.AlignRight
-    elide: Text.ElideMiddle
+    wrapMode: root.wrapValue ? Text.Wrap : Text.NoWrap
+    elide: root.wrapValue ? Text.ElideNone : Text.ElideMiddle
     renderType: Text.NativeRendering
   }
 }

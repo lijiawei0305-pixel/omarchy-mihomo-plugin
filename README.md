@@ -272,6 +272,7 @@ go -C manager vet ./...
 ./tests/sysproxy.sh
 ./tests/provider-nodes.sh
 ./tests/security-regressions.sh
+./tests/config-path.sh
 ./tests/validate-plugin.sh
 for script in deploy bin/* tests/*.sh; do bash -n "$script" || exit 1; done
 omarchy plugin validate .

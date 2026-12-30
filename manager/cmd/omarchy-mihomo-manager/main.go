@@ -210,6 +210,13 @@ func profileCommand(args []string) {
 			data["size"] = info.Size()
 			data["mtime"] = info.ModTime().Unix()
 		}
+		if doc, parseErr := config.Parse(b); parseErr == nil {
+			dns := config.RuntimeDNSFrom(doc)
+			data["dnsEnable"] = dns.Enable
+			data["dnsListen"] = dns.Listen
+			data["dnsMode"] = dns.Mode
+			data["dnsFakeIp"] = dns.FakeIP
+		}
 		emit(data)
 	case "add":
 		addProfile(args[1:])

@@ -236,6 +236,7 @@ Item {
             if (root.svc.dnsFakeIp !== "") parts.push(root.svc.dnsFakeIp)
             return parts.join(" · ")
           }
+          wrapValue: true
           foreground: root.fg
           fontFamily: root.fontFamily
         }
@@ -251,6 +252,7 @@ Item {
               + "  ·  " + root.portLabel("portRedir", "Redir", root.svc.redirPort)
               + "  ·  " + root.portLabel("portTproxy", "TProxy", root.svc.tproxyPort)
           }
+          wrapValue: true
           foreground: root.fg
           fontFamily: root.fontFamily
         }
@@ -467,17 +469,31 @@ Item {
             enabled: root.svc && root.managerIsManaged("dns") && !root.svc.managerSettingsMutating
             onChanged: function(value) { root.svc.setManagerSetting("dns-enhanced-mode", value) }
           }
-          TextField {
-            id: dnsFakeIpRange
+          Column {
             width: (parent.width - Style.space(12)) / 2
-            placeholderText: root.svc ? root.svc.t("dnsFakeIPRange") : "Fake-IP range"
-            foreground: root.fg
-            accent: Commons.Color.accent
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            enabled: root.svc && root.managerIsManaged("dns") && !root.svc.managerSettingsMutating
-            onEditingFinished: root.svc.setManagerSetting("dns-fake-ip-range", text)
-            Binding { target: dnsFakeIpRange; property: "text"; value: String(root.managerValue("dns", "fakeIPRange", "198.18.0.1/16")); when: !dnsFakeIpRange.activeFocus }
+            spacing: Style.space(4)
+            Text {
+              width: parent.width
+              text: root.svc ? root.svc.t("dnsFakeIPRange") : "Fake-IP range"
+              textFormat: Text.PlainText
+              color: Util.alpha(root.fg, 0.55)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
+              renderType: Text.NativeRendering
+            }
+            TextField {
+              id: dnsFakeIpRange
+              width: parent.width
+              placeholderText: "198.18.0.1/16"
+              foreground: root.fg
+              accent: Commons.Color.accent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              enabled: root.svc && root.managerIsManaged("dns") && !root.svc.managerSettingsMutating
+              onEditingFinished: root.svc.setManagerSetting("dns-fake-ip-range", text)
+              Binding { target: dnsFakeIpRange; property: "text"; value: String(root.managerValue("dns", "fakeIPRange", "198.18.0.1/16")); when: !dnsFakeIpRange.activeFocus }
+            }
           }
         }
 
@@ -492,6 +508,15 @@ Item {
           renderType: Text.NativeRendering
         }
 
+        Text {
+          width: parent.width
+          text: root.svc ? root.svc.t("dnsDefaultNameserver") : "Bootstrap nameservers"
+          textFormat: Text.PlainText
+          color: Util.alpha(root.fg, 0.55)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          renderType: Text.NativeRendering
+        }
         TextField {
           id: dnsDefaultNameserver
           width: parent.width
@@ -503,6 +528,15 @@ Item {
           enabled: root.svc && root.managerIsManaged("dns") && !root.svc.managerSettingsMutating
           onEditingFinished: root.svc.setManagerSetting("dns-default-nameserver", text)
           Binding { target: dnsDefaultNameserver; property: "text"; value: root.managerList("dns", "defaultNameserver", []); when: !dnsDefaultNameserver.activeFocus }
+        }
+        Text {
+          width: parent.width
+          text: root.svc ? root.svc.t("dnsNameserver") : "Nameservers"
+          textFormat: Text.PlainText
+          color: Util.alpha(root.fg, 0.55)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          renderType: Text.NativeRendering
         }
         TextField {
           id: dnsNameserver
@@ -516,6 +550,15 @@ Item {
           onEditingFinished: root.svc.setManagerSetting("dns-nameserver", text)
           Binding { target: dnsNameserver; property: "text"; value: root.managerList("dns", "nameserver", []); when: !dnsNameserver.activeFocus }
         }
+        Text {
+          width: parent.width
+          text: root.svc ? root.svc.t("dnsProxyNameserver") : "Proxy nameservers"
+          textFormat: Text.PlainText
+          color: Util.alpha(root.fg, 0.55)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          renderType: Text.NativeRendering
+        }
         TextField {
           id: dnsProxyNameserver
           width: parent.width
@@ -527,6 +570,15 @@ Item {
           enabled: root.svc && root.managerIsManaged("dns") && !root.svc.managerSettingsMutating
           onEditingFinished: root.svc.setManagerSetting("dns-proxy-server-nameserver", text)
           Binding { target: dnsProxyNameserver; property: "text"; value: root.managerList("dns", "proxyServerNameserver", []); when: !dnsProxyNameserver.activeFocus }
+        }
+        Text {
+          width: parent.width
+          text: root.svc ? root.svc.t("dnsFakeIPFilter") : "Fake-IP filter"
+          textFormat: Text.PlainText
+          color: Util.alpha(root.fg, 0.55)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          renderType: Text.NativeRendering
         }
         TextField {
           id: dnsFakeIpFilter
@@ -639,17 +691,31 @@ Item {
             enabled: root.svc && root.managerIsManaged("tun") && !root.svc.managerSettingsMutating
             onChanged: function(value) { root.svc.setManagerSetting("tun-strict-route", value) }
           }
-          TextField {
-            id: tunDnsHijack
+          Column {
             width: (parent.width - Style.space(12)) / 2
-            placeholderText: root.svc ? root.svc.t("tunDNSHijack") : "DNS hijack"
-            foreground: root.fg
-            accent: Commons.Color.accent
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            enabled: root.svc && root.managerIsManaged("tun") && !root.svc.managerSettingsMutating
-            onEditingFinished: root.svc.setManagerSetting("tun-dns-hijack", text)
-            Binding { target: tunDnsHijack; property: "text"; value: root.managerList("tun", "dnsHijack", []); when: !tunDnsHijack.activeFocus }
+            spacing: Style.space(4)
+            Text {
+              width: parent.width
+              text: root.svc ? root.svc.t("tunDNSHijack") : "DNS hijack"
+              textFormat: Text.PlainText
+              color: Util.alpha(root.fg, 0.55)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
+              renderType: Text.NativeRendering
+            }
+            TextField {
+              id: tunDnsHijack
+              width: parent.width
+              placeholderText: root.svc ? root.svc.t("tunDNSHijack") : "DNS hijack"
+              foreground: root.fg
+              accent: Commons.Color.accent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              enabled: root.svc && root.managerIsManaged("tun") && !root.svc.managerSettingsMutating
+              onEditingFinished: root.svc.setManagerSetting("tun-dns-hijack", text)
+              Binding { target: tunDnsHijack; property: "text"; value: root.managerList("tun", "dnsHijack", []); when: !tunDnsHijack.activeFocus }
+            }
           }
         }
 

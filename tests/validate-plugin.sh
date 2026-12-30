@@ -56,6 +56,8 @@ for component in root.glob("[A-Z]*.qml"):
         raise SystemExit(f"missing qmldir export for {component.name}")
     if re.search(r"(?<![\w.])Color\.", source):
         raise SystemExit(f"{component.name} must qualify Commons.Color for Qt 6.12")
+    if re.search(r"\bfunction\s+goto\b", source):
+        raise SystemExit(f"{component.name} uses the QML reserved word goto")
 
 print(f"plugin manifest: PASS ({manifest['id']})")
 PY
