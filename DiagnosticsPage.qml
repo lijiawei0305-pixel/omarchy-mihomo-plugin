@@ -84,6 +84,8 @@ Item {
     clip: true
     spacing: Style.space(6)
     model: root.svc ? root.svc.diagnostics : []
+    reuseItems: true
+    cacheBuffer: Style.space(160)
 
     delegate: Rectangle {
       required property var modelData

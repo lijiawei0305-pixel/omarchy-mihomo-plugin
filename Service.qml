@@ -31,6 +31,13 @@ Item {
   }
   readonly property string runner: pluginDir + "/bin/mihomo-ctl"
   readonly property bool ready: runner !== ""
+  property bool rpcReady: false
+  property int rpcSeq: 0
+  property var rpcPending: ({})
+  property bool rpcCoreInflight: false
+  property bool rpcRulesInflight: false
+  property bool rpcConnectionsInflight: false
+  property bool rpcProvidersInflight: false
   readonly property string managerRunner: pluginDir + "/bin/mihomo-manager"
   readonly property string setupRunner: pluginDir + "/bin/mihomo-setup"
 
@@ -241,7 +248,7 @@ Item {
     if (code !== "en" && code !== "zh") return
     language = code
     if (!ready || langSetProc.running) return
-    langSetProc.command = ["/usr/bin/bash", runner, "set-lang", code]
+    langSetProc.command = ctlArgv(["set-lang", code])
     langSetProc.running = true
   }
 
@@ -701,33 +708,158 @@ Item {
 
   // --- reads ---------------------------------------------------------------
 
+  function ctlArgv(args) {
+    return [runner].concat(args)
+  }
+
+  function rpcSend(cmd, path, body, callback) {
+    if (!ready || !rpcReady || !rpcProc.running) return false
+    var item = { cmd: cmd, path: path || "", body: body || "", callback: callback }
+    rpcSeq += 1
+    var id = String(rpcSeq)
+    var pending = rpcPending
+    pending[id] = callback
+    rpcPending = pending
+    var line = id + "\t" + cmd
+    if (item.path !== "") line += "\t" + item.path
+    if (item.body !== "") line += "\t" + item.body
+    rpcProc.write(line + "\n")
+    return true
+  }
+
+  function handleRpcLine(line) {
+    var text = String(line || "")
+    if (text === "") return
+    var first = text.indexOf("\t")
+    if (first < 0) return
+    var id = text.substring(0, first)
+    var rest = text.substring(first + 1)
+    var second = rest.indexOf("\t")
+    var status = second < 0 ? rest : rest.substring(0, second)
+    var payload = second < 0 ? "" : rest.substring(second + 1)
+    if (id === "event" && status === "ready") {
+      rpcReady = true
+      if (root.active) root.refresh()
+      return
+    }
+    if (id === "stream") {
+      if (status === "/traffic") applyTrafficLine(payload)
+      else if (status === "/memory") applyMemoryLine(payload)
+      return
+    }
+    var callback = rpcPending[id]
+    if (!callback) return
+    var pending = rpcPending
+    delete pending[id]
+    rpcPending = pending
+    callback(status === "ok", payload)
+  }
+
+  function applyTrafficLine(line) {
+    try {
+      var data = JSON.parse(line)
+      setIfChanged("upSpeed", Number(data.up || 0))
+      setIfChanged("downSpeed", Number(data.down || 0))
+      if (data.upTotal !== undefined) setIfChanged("upTotal", Number(data.upTotal))
+      if (data.downTotal !== undefined) setIfChanged("downTotal", Number(data.downTotal))
+    } catch (e) {}
+  }
+
+  function applyMemoryLine(line) {
+    try {
+      var data = JSON.parse(line)
+      if (Number(data.inuse) > 0) setIfChanged("memInuse", Number(data.inuse))
+    } catch (e) {}
+  }
+
+  function releasePanelData() {
+    connections = []
+    connectionBytes = ({})
+    lastConnIdent = ""
+    lastConnBytesStamp = ""
+    rules = []
+    ruleCount = 0
+    lastRulesRaw = ""
+    diagnostics = []
+    profileSourceText = ""
+    profileRuntimeText = ""
+    profileOverrideText = ""
+    globalOverrideText = ""
+  }
+
   function refresh(forceProxies) {
     if (!ready) return
-    if (coreProc.running) {
+    if (rpcCoreInflight || coreProc.running) {
       if (forceProxies === true) coreRefreshPending = true
       return
     }
     coreRefreshPending = false
     var needProxies = forceProxies === true
       || (active && (page === "home" || page === "proxies"))
-    coreProc.command = ["/usr/bin/bash", runner, needProxies ? "core" : "status"]
+    if (rpcReady) {
+      rpcCoreInflight = true
+      rpcSend(needProxies ? "core" : "status", "", "", function(ok, payload) {
+        rpcCoreInflight = false
+        applyCore(payload)
+        if (!ok && lastError === "") markDisconnected(t("connectFailed"))
+        if (coreRefreshPending) {
+          coreRefreshPending = false
+          refresh(true)
+        } else if (tunVerification !== null) {
+          var applied = configsAvailable && tunEnabled === tunVerification
+          tunPreflightIssue = !applied
+          notice = applied ? t(tunEnabled ? "tunOnNotice" : "tunOffNotice")
+                           : t("tunApplyFailed")
+          tunVerification = null
+          tunWritePending = false
+        }
+      })
+      return
+    }
+    coreProc.command = ctlArgv([needProxies ? "core" : "status"])
     coreProc.running = true
   }
 
   function refreshProviders() {
-    if (!ready || providersProc.running) return
+    if (!ready || providersProc.running || rpcProvidersInflight) return
     providersLoading = true
+    if (rpcReady) {
+      rpcProvidersInflight = true
+      rpcSend("get", "/providers/rules", "", function(ok, payload) {
+        rpcProvidersInflight = false
+        if (ok) applyProviders(payload)
+        else providersLoading = false
+      })
+      return
+    }
     providersProc.running = true
   }
 
   function refreshRules() {
-    if (!ready || rulesProc.running) return
+    if (!ready || rulesProc.running || rpcRulesInflight) return
     rulesLoading = true
+    if (rpcReady) {
+      rpcRulesInflight = true
+      rpcSend("get", "/rules", "", function(ok, payload) {
+        rpcRulesInflight = false
+        if (ok) applyRules(payload)
+        else rulesLoading = false
+      })
+      return
+    }
     rulesProc.running = true
   }
 
   function refreshConnections() {
-    if (!ready || connectionsProc.running) return
+    if (!ready || connectionsProc.running || rpcConnectionsInflight) return
+    if (rpcReady) {
+      rpcConnectionsInflight = true
+      rpcSend("get", "/connections", "", function(ok, payload) {
+        rpcConnectionsInflight = false
+        if (ok) applyConnections(payload)
+      })
+      return
+    }
     connectionsProc.running = true
   }
 
@@ -1060,7 +1192,7 @@ Item {
     actionProc.successNote = next.note
     actionProc.actionKind = next.kind || ""
     if (next.kind === "reload") configReloading = true
-    actionProc.command = ["/usr/bin/bash", runner].concat(next.args)
+    actionProc.command = ctlArgv(next.args)
     actionProc.running = true
   }
 
@@ -1428,7 +1560,7 @@ Item {
     path += "?timeout=" + testTimeout + "&url=" + encodeURIComponent(testUrl)
     // Mihomo 1.19.36 otherwise clears fixed choices in automatic groups.
     if (next.group) path += "&keep-fixed=true"
-    testProc.command = ["/usr/bin/bash", runner, "get", path]
+    testProc.command = ctlArgv(["get", path])
     testProc.running = true
   }
 
@@ -1535,8 +1667,19 @@ Item {
         profileCheckProc.running = true
       }
       refreshSetupStatus()
+      if (!rpcProc.running) rpcProc.running = true
       refresh()
-      refreshPage()
+      // Home already refreshes through refresh(); other pages fetch their own data.
+      if (page !== "home") refreshPage()
+    } else {
+      releasePanelData()
+      rpcPending = ({})
+      rpcCoreInflight = false
+      rpcRulesInflight = false
+      rpcConnectionsInflight = false
+      rpcProvidersInflight = false
+      if (rpcProc.running) rpcProc.running = false
+      rpcReady = false
     }
   }
 
@@ -2056,7 +2199,7 @@ Item {
 
   Process {
     id: langProc
-    command: ["/usr/bin/bash", root.runner, "lang"]
+    command: [root.runner, "lang"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -2073,12 +2216,12 @@ Item {
 
   Process {
     id: langSetProc
-    command: ["/usr/bin/bash", root.runner, "set-lang", "en"]
+    command: [root.runner, "set-lang", "en"]
   }
 
   Process {
     id: endpointProc
-    command: ["/usr/bin/bash", root.runner, "endpoint"]
+    command: [root.runner, "endpoint"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -2096,7 +2239,7 @@ Item {
 
   Process {
     id: coreProc
-    command: ["/usr/bin/bash", root.runner, "core"]
+    command: [root.runner, "core"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyCore(text)
@@ -2123,7 +2266,7 @@ Item {
 
   Process {
     id: configInfoProc
-    command: ["/usr/bin/bash", root.runner, "configinfo"]
+    command: [root.runner, "configinfo"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyConfigInfo(text)
@@ -2133,7 +2276,7 @@ Item {
 
   Process {
     id: providersProc
-    command: ["/usr/bin/bash", root.runner, "get", "/providers/rules"]
+    command: [root.runner, "get", "/providers/rules"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyProviders(text)
@@ -2143,7 +2286,7 @@ Item {
 
   Process {
     id: rulesProc
-    command: ["/usr/bin/bash", root.runner, "get", "/rules"]
+    command: [root.runner, "get", "/rules"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyRules(text)
@@ -2153,7 +2296,7 @@ Item {
 
   Process {
     id: connectionsProc
-    command: ["/usr/bin/bash", root.runner, "get", "/connections"]
+    command: [root.runner, "get", "/connections"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyConnections(text)
@@ -2218,39 +2361,47 @@ Item {
     }
   }
 
+  Process {
+    id: rpcProc
+    command: [root.runner, "rpc"]
+    stdinEnabled: true
+    stdout: SplitParser {
+      onRead: function(line) { root.handleRpcLine(line) }
+    }
+    onExited: function() {
+      root.rpcReady = false
+      root.rpcPending = ({})
+      root.rpcCoreInflight = false
+      root.rpcRulesInflight = false
+      root.rpcConnectionsInflight = false
+      root.rpcProvidersInflight = false
+      if (root.ready && root.active) rpcRestart.restart()
+    }
+  }
+
+  Timer {
+    id: rpcRestart
+    interval: 400
+    repeat: false
+    onTriggered: if (root.ready && root.active && !rpcProc.running) rpcProc.running = true
+  }
+
   // Line-delimited JSON, one line per second, only while the panel is open.
   Process {
     id: trafficProc
     running: root.ready && root.active && root.connected
-    command: ["/usr/bin/bash", root.runner, "stream", "/traffic"]
+    command: [root.runner, "stream", "/traffic"]
     stdout: SplitParser {
-      onRead: function(line) {
-        try {
-          var data = JSON.parse(line)
-          root.setIfChanged("upSpeed", Number(data.up || 0))
-          root.setIfChanged("downSpeed", Number(data.down || 0))
-          if (data.upTotal !== undefined) root.setIfChanged("upTotal", Number(data.upTotal))
-          if (data.downTotal !== undefined) root.setIfChanged("downTotal", Number(data.downTotal))
-        } catch (e) {
-          // Partial line during core restart — the next tick recovers.
-        }
-      }
+      onRead: function(line) { root.applyTrafficLine(line) }
     }
   }
 
   Process {
     id: memoryProc
     running: root.ready && root.active && root.connected
-    command: ["/usr/bin/bash", root.runner, "stream", "/memory"]
+    command: [root.runner, "stream", "/memory"]
     stdout: SplitParser {
-      onRead: function(line) {
-        try {
-          var data = JSON.parse(line)
-          if (Number(data.inuse) > 0) root.setIfChanged("memInuse", Number(data.inuse))
-        } catch (e) {
-          // Same as traffic.
-        }
-      }
+      onRead: function(line) { root.applyMemoryLine(line) }
     }
   }
 

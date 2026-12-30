@@ -139,6 +139,7 @@ Item {
     spacing: Style.space(4)
     model: root.rows
     cacheBuffer: Style.space(200)
+    reuseItems: true
 
     ScrollBar.vertical: ScrollBar {
       policy: listView.contentHeight > listView.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff

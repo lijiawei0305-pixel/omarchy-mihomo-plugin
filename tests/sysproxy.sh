@@ -26,9 +26,26 @@ cat >"$FAKE/curl" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "${FAKE_CONFIG_MODE:-mixed}" == "port-only" ]]; then
-  printf '{"port":7890}\n200\n'
+  body='{"port":7890}'
 else
-  printf '{"mixed-port":%s}\n200\n' "${FAKE_MIXED_PORT:-7890}"
+  body="{\"mixed-port\":${FAKE_MIXED_PORT:-7890}}"
+fi
+outfile=""
+write_out=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --output) outfile="$2"; shift 2 ;;
+    --write-out) write_out="$2"; shift 2 ;;
+    --request|--max-time|--unix-socket|--header|--data|--data-binary) shift 2 ;;
+    --disable|--silent|--show-error|--noproxy) shift ;;
+    *) shift ;;
+  esac
+done
+if [[ -n "$outfile" ]]; then
+  printf '%s' "$body" > "$outfile"
+  [[ "$write_out" == "%{http_code}" ]] && printf '200'
+else
+  printf '%s\n200\n' "$body"
 fi
 SH
 

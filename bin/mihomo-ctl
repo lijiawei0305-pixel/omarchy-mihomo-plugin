@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # mihomo-ctl — dependency-free client for the mihomo external controller.
 #
-# The panel never hardcodes an endpoint. Discovery runs on every invocation and
-# takes the first hit, so the same plugin works whether mihomo runs standalone
-# or under a supervisor (clash-verge, systemd unit, container):
+# The panel never hardcodes an endpoint. Discovery takes the first hit, so the
+# same plugin works whether mihomo runs standalone or under a supervisor
+# (clash-verge, systemd unit, container):
 #
 #   1. ~/.config/omarchy-mihomo/config       explicit user override
 #   2. the running core's own flags          -ext-ctl / -ext-ctl-unix / -secret
@@ -12,12 +12,17 @@
 #
 # Only curl is required. Paths passed in are used verbatim, so callers are
 # responsible for percent-encoding proxy/group names.
+#
+# `rpc` keeps one resolved client alive and multiplexes requests (and optional
+# streams) so the QML service can avoid a bash+curl fork per poll.
 
 set -u
 
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-mihomo/config"
 UI_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-mihomo/ui"
 TIMEOUT="${MIHOMO_CTL_TIMEOUT:-8}"
+RPC_MODE=0
+RPC_TMP=""
 
 SOCKET=""
 ADDRESS=""
@@ -580,6 +585,12 @@ resolve() {
   # Always parse the running core first so CORE_FILE / CORE_DIR are set even
   # when the user override wins for the API endpoint. configinfo / open-config
   # need the yaml path independently of how we talk to the controller.
+  SOCKET=""
+  ADDRESS=""
+  SECRET=""
+  SOURCE="default"
+  CORE_FILE=""
+  CORE_DIR=""
   load_from_core || true
   if load_override; then
     return 0
@@ -589,6 +600,21 @@ resolve() {
   fi
   ADDRESS="127.0.0.1:9090"
   SOURCE="default"
+}
+
+# Controller reads do not need the yaml path. If the user override already
+# names both the endpoint and the secret, skip /proc discovery on every poll.
+resolve_api() {
+  SOCKET=""
+  ADDRESS=""
+  SECRET=""
+  SOURCE="default"
+  CORE_FILE=""
+  CORE_DIR=""
+  if load_override && [[ -n "$SECRET" ]]; then
+    return 0
+  fi
+  resolve
 }
 
 base_url() {
@@ -609,73 +635,214 @@ curl_args() {
   [[ -n "$SECRET" ]] && out+=(--header "Authorization: Bearer $SECRET")
 }
 
-request() {
-  local method="$1" path="$2" body="${3:-}"
-  local args response_file status_file status error
+# TCP controller reads skip the curl fork. Unix sockets, missing bash net
+# redirects, and parse failures still go through curl. Streams stay on curl
+# because Mihomo answers /traffic and /memory with chunked bodies.
+TCP_HOST=""
+TCP_PORT=""
+TCP_HTTP_STATUS=""
+
+tcp_supported() {
+  [[ "${MIHOMO_CTL_HTTP:-auto}" != curl ]] || return 1
+  [[ -z "$SOCKET" && -n "$ADDRESS" ]] || return 1
+  [[ -n "${BASH_VERSION:-}" ]] || return 1
+}
+
+split_tcp_address() {
+  local addr="$ADDRESS"
+  TCP_HOST=""
+  TCP_PORT=""
+  if [[ "$addr" == \[*\]:* ]]; then
+    TCP_HOST="${addr#\[}"
+    TCP_HOST="${TCP_HOST%%]*}"
+    TCP_PORT="${addr##*:}"
+  else
+    TCP_HOST="${addr%:*}"
+    TCP_PORT="${addr##*:}"
+  fi
+  [[ -n "$TCP_HOST" && "$TCP_PORT" =~ ^[0-9]+$ ]]
+}
+
+tcp_close_fd() {
+  local fd="$1"
+  eval "exec ${fd}<&-" 2>/dev/null || true
+  eval "exec ${fd}>&-" 2>/dev/null || true
+}
+
+tcp_connect_fd() {
+  local fd="$1"
+  tcp_supported || return 1
+  split_tcp_address || return 1
+  # A refused local port fails immediately. A filtered path falls back to curl.
+  eval "exec ${fd}<>/dev/tcp/\${TCP_HOST}/\${TCP_PORT}" 2>/dev/null || return 1
+}
+
+# Read one HTTP response from an already-open descriptor into outfile.
+# 0 = 2xx, 1 = HTTP error, 2 = transport/parse failure.
+tcp_read_response() {
+  local fd="$1" outfile="$2"
+  local status_line header key value lower
+  local content_length="" chunked=0 connection=""
+  TCP_HTTP_STATUS=""
+  : > "$outfile"
+  IFS= read -r -t "$TIMEOUT" status_line <&"$fd" || return 2
+  status_line="${status_line%$'\r'}"
+  [[ "$status_line" =~ ^HTTP/1\.[01][[:space:]]([0-9]{3}) ]] || return 2
+  TCP_HTTP_STATUS="${BASH_REMATCH[1]}"
+  while IFS= read -r -t "$TIMEOUT" header <&"$fd"; do
+    header="${header%$'\r'}"
+    [[ -z "$header" ]] && break
+    key="${header%%:*}"
+    value="${header#*:}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    lower="${key,,}"
+    case "$lower" in
+      content-length) content_length="$value" ;;
+      transfer-encoding)
+        [[ "${value,,}" == *chunked* ]] && chunked=1
+        ;;
+      connection) connection="${value,,}" ;;
+    esac
+  done
+  # Chunked GET bodies are uncommon on Mihomo's JSON endpoints; curl already
+  # handles them. Keep-alive is also left to curl: bash /dev/tcp sockets do
+  # not set TCP_NODELAY, and delayed ACK made keep-alive reads ~40ms.
+  if [[ "$chunked" -eq 1 ]]; then
+    return 2
+  elif [[ -n "$content_length" ]]; then
+    [[ "$content_length" =~ ^[0-9]+$ ]] || return 2
+    if (( content_length > 0 )); then
+      head -c "$content_length" <&"$fd" > "$outfile" || return 2
+    fi
+  elif [[ "$TCP_HTTP_STATUS" == 204 || "$TCP_HTTP_STATUS" == 304 ]]; then
+    :
+  else
+    cat <&"$fd" > "$outfile" || true
+  fi
+  [[ "$TCP_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]] && return 0
+  return 1
+}
+
+tcp_get_file() {
+  local path="$1" outfile="$2" rc=2
+  tcp_connect_fd 3 || return 2
+  if ! {
+    printf 'GET %s HTTP/1.1\r\n' "$path"
+    printf 'Host: %s\r\n' "$ADDRESS"
+    printf 'Connection: close\r\n'
+    [[ -n "$SECRET" ]] && printf 'Authorization: Bearer %s\r\n' "$SECRET"
+    printf '\r\n'
+  } >&3; then
+    tcp_close_fd 3
+    return 2
+  fi
+  tcp_read_response 3 "$outfile"
+  rc=$?
+  tcp_close_fd 3
+  if [[ "$rc" -eq 0 && ! -s "$outfile" ]]; then
+    return 2
+  fi
+  [[ "$rc" -eq 0 || "$rc" -eq 1 ]] && return "$rc"
+  return 2
+}
+
+# curl --output keeps the body off the status parser. Returns 0 on 2xx.
+curl_exchange_file() {
+  local method="$1" path="$2" outfile="$3" body="${4:-}" infile="${5:-}"
+  local args status err_file
   curl_args args
-  args+=(--max-time "$TIMEOUT" --request "$method"
-         --write-out $'\\n%{http_code}')
-  if [[ -n "$body" ]]; then
+  args+=(--max-time "$TIMEOUT" --request "$method" --output "$outfile" --write-out '%{http_code}')
+  if [[ -n "$infile" ]]; then
+    args+=(--header "Content-Type: application/json" --data-binary "@$infile")
+  elif [[ -n "$body" ]]; then
     args+=(--header "Content-Type: application/json" --data "$body")
   fi
-  response_file="$(mktemp)"
-  status_file="$(mktemp)"
-  if ! curl "${args[@]}" "$(base_url)$path" >"$response_file" 2>"$status_file"; then
-    error="$(cat "$status_file")"
-    rm -f "$status_file" "$response_file"
-    [[ -n "$error" ]] || error="controller request failed"
-    fail "$error"
+  err_file="${outfile}.err"
+  status="$(curl "${args[@]}" "$(base_url)$path" 2>"$err_file")" || {
+    TCP_HTTP_STATUS=""
+    CURL_ERROR="$(cat "$err_file" 2>/dev/null || true)"
+    rm -f "$err_file"
+    return 2
+  }
+  rm -f "$err_file"
+  TCP_HTTP_STATUS="$status"
+  [[ "$status" =~ ^2[0-9][0-9]$ ]]
+}
+
+CURL_ERROR=""
+
+request_body_file() {
+  if [[ "$RPC_MODE" == 1 && -n "$RPC_TMP" ]]; then
+    printf '%s' "$RPC_TMP/body"
+  else
+    mktemp
   fi
-  status="$(tail -n1 "$response_file")"
-  if [[ ! "$status" =~ ^[0-9]{3}$ ]]; then
-    error="$(cat "$response_file")"
-    rm -f "$status_file" "$response_file"
-    [[ -n "$error" ]] || error="controller returned an invalid response"
-    fail "$error"
+}
+
+request() {
+  local method="$1" path="$2" body="${3:-}"
+  local response_file status error rc=2 own_file=1
+  response_file="$(request_body_file)"
+  [[ "$RPC_MODE" == 1 ]] && own_file=0
+  if [[ "$method" == GET && -z "$body" ]]; then
+    tcp_get_file "$path" "$response_file"
+    rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      cat "$response_file"
+      (( own_file )) && rm -f "$response_file"
+      return 0
+    fi
+    if [[ "$rc" -eq 1 ]]; then
+      (( own_file )) && rm -f "$response_file"
+      fail "controller returned HTTP ${TCP_HTTP_STATUS}"
+      return 1
+    fi
   fi
-  if [[ "$status" -lt 200 || "$status" -ge 300 ]]; then
-    rm -f "$status_file" "$response_file"
+  if curl_exchange_file "$method" "$path" "$response_file" "$body"; then
+    cat "$response_file"
+    (( own_file )) && rm -f "$response_file"
+    return 0
+  fi
+  status="$TCP_HTTP_STATUS"
+  error="$CURL_ERROR"
+  (( own_file )) && rm -f "$response_file"
+  if [[ "$status" =~ ^[0-9]{3}$ ]]; then
     fail "controller returned HTTP $status"
+    return 1
   fi
-  sed '$d' "$response_file"
-  rm -f "$status_file" "$response_file"
+  [[ -n "$error" ]] || error="controller request failed"
+  fail "$error"
+  return 1
 }
 
 # A response body is kept until the status is checked; non-2xx responses never
 # reach JSON consumers.
 request_file() {
   local method="$1" path="$2" file="$3"
-  local args response_file status_file status error
-  curl_args args
-  args+=(--max-time "$TIMEOUT" --request "$method"
-         --header "Content-Type: application/json" --data-binary "@$file"
-         --write-out $'\\n%{http_code}')
+  local response_file status error
   response_file="$(mktemp)"
-  status_file="$(mktemp)"
-  if ! curl "${args[@]}" "$(base_url)$path" >"$response_file" 2>"$status_file"; then
-    error="$(cat "$status_file")"
-    rm -f "$status_file" "$response_file"
-    [[ -n "$error" ]] || error="controller request failed"
-    fail "$error"
+  if curl_exchange_file "$method" "$path" "$response_file" "" "$file"; then
+    cat "$response_file"
+    rm -f "$response_file"
+    return 0
   fi
-  status="$(tail -n1 "$response_file")"
-  if [[ ! "$status" =~ ^[0-9]{3}$ ]]; then
-    error="$(cat "$response_file")"
-    rm -f "$status_file" "$response_file"
-    [[ -n "$error" ]] || error="controller returned an invalid response"
-    fail "$error"
-  fi
-  if [[ "$status" -lt 200 || "$status" -ge 300 ]]; then
-    rm -f "$status_file" "$response_file"
+  status="$TCP_HTTP_STATUS"
+  error="$CURL_ERROR"
+  rm -f "$response_file"
+  if [[ "$status" =~ ^[0-9]{3}$ ]]; then
     fail "controller returned HTTP $status"
+    return 1
   fi
-  sed '$d' "$response_file"
-  rm -f "$status_file" "$response_file"
+  [[ -n "$error" ]] || error="controller request failed"
+  fail "$error"
+  return 1
 }
 
 # JSON-safe error envelope so the QML side always has something parseable.
 fail() {
   printf '{"error":%s}\n' "$(json_string "$1")"
+  # The persistent rpc loop must survive a single failed request.
+  [[ "$RPC_MODE" == 1 ]] && return 1
   exit 1
 }
 
@@ -696,16 +863,40 @@ or_null() {
   if [[ -z "$out" ]]; then printf 'null'; else printf '%s' "$out"; fi
 }
 
+# Direct GET into a file. Avoids request()'s extra tail/sed rewrite, which
+# matters when status/core fire several curls at once.
+curl_get_file() {
+  local path="$1" out="$2" rc=2
+  # Bundle fetches run in parallel, so they always use a one-shot socket.
+  # The sequential rpc GET path keeps a single keep-alive connection instead.
+  tcp_get_file "$path" "$out"
+  rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    [[ -s "$out" ]] || return 1
+    return 0
+  fi
+  [[ "$rc" -eq 1 ]] && return 1
+  curl_exchange_file GET "$path" "$out" || return 1
+  [[ -s "$out" ]] || return 1
+}
+
 fetch_bundle() {
   local include_proxies="$1"
   local dir version configs proxies providers_proxies version_pid configs_pid proxies_pid="" providers_pid=""
   local version_ok=0 configs_ok=0 proxies_ok=0 providers_ok=0
-  dir="$(mktemp -d)"
-  request GET /version >"$dir/version" & version_pid=$!
-  request GET /configs >"$dir/configs" & configs_pid=$!
+  local own_dir=0
+  if [[ "$RPC_MODE" == 1 && -n "$RPC_TMP" ]]; then
+    dir="$RPC_TMP/bundle"
+    mkdir -p "$dir"
+  else
+    dir="$(mktemp -d)"
+    own_dir=1
+  fi
+  curl_get_file /version "$dir/version" & version_pid=$!
+  curl_get_file /configs "$dir/configs" & configs_pid=$!
   if [[ "$include_proxies" == 1 ]]; then
-    request GET /proxies >"$dir/proxies" & proxies_pid=$!
-    request GET /providers/proxies >"$dir/providers" & providers_pid=$!
+    curl_get_file /proxies "$dir/proxies" & proxies_pid=$!
+    curl_get_file /providers/proxies "$dir/providers" & providers_pid=$!
   fi
   # A failed request writes an error envelope to its file and exits non-zero.
   # Treat that as "no data"; never hand the envelope to the UI as a live core.
@@ -714,26 +905,26 @@ fetch_bundle() {
   if [[ -n "$proxies_pid" ]] && wait "$proxies_pid"; then proxies_ok=1; fi
   if [[ -n "$providers_pid" ]] && wait "$providers_pid"; then providers_ok=1; fi
   if [[ "$version_ok" -ne 1 || ! -s "$dir/version" ]]; then
-    rm -rf "$dir"
+    (( own_dir )) && rm -rf "$dir"
     # The desktop proxy remains controllable while the core is offline.
     printf '{"error":%s,"sysproxy":%s}\n' \
       "$(json_string "cannot reach mihomo (${SOURCE}: ${SOCKET:-$ADDRESS})")" "$(sysproxy_status_json)"
     return 1
   fi
-  version="$(cat "$dir/version")"
+  version="$(<"$dir/version")"
   configs=""
   proxies=""
   providers_proxies=""
   if [[ "$configs_ok" -eq 1 ]]; then
-    configs="$(cat "$dir/configs")"
+    configs="$(<"$dir/configs")"
   fi
   if [[ "$include_proxies" == 1 && "$proxies_ok" -eq 1 ]]; then
-    proxies="$(cat "$dir/proxies")"
+    proxies="$(<"$dir/proxies")"
   fi
   if [[ "$include_proxies" == 1 && "$providers_ok" -eq 1 ]]; then
-    providers_proxies="$(cat "$dir/providers")"
+    providers_proxies="$(<"$dir/providers")"
   fi
-  rm -rf "$dir"
+  (( own_dir )) && rm -rf "$dir"
   local sysproxy
   sysproxy="$(sysproxy_status_json)"
   if [[ "$include_proxies" == 1 ]]; then
@@ -770,9 +961,140 @@ coreinfo_json() {
     "$(json_string "$config_dir")" "$(json_string "$transport")" "$(json_string "$target")"
 }
 
-resolve
+# Persistent multiplexed client. One resolved curl identity, no per-poll bash
+# startup. Lines are TAB-separated: id, status, payload. Streams use id=stream.
+declare -A RPC_STREAMS=()
+
+rpc_emit() {
+  # Do not rewrite large payloads in bash: ${var//$'\n'/} on a rules dump is
+  # slower than the HTTP request itself. Mihomo JSON is a single compact line.
+  printf '%s\t%s\t%s\n' "$1" "$2" "${3-}" >&9
+}
+
+rpc_stop_stream() {
+  local path="$1" pid="${RPC_STREAMS[$path]:-}"
+  [[ -n "$pid" ]] || return 0
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  unset "RPC_STREAMS[$path]"
+}
+
+rpc_start_stream() {
+  local path="$1" args=()
+  rpc_stop_stream "$path"
+  curl_args args
+  (
+    curl "${args[@]}" --no-buffer "$(base_url)$path" 2>/dev/null | while IFS= read -r sline || [[ -n "$sline" ]]; do
+      [[ -z "$sline" ]] && continue
+      sline="${sline//$'\t'/ }"
+      printf 'stream\t%s\t%s\n' "$path" "$sline" >&9
+    done
+  ) &
+  RPC_STREAMS[$path]=$!
+}
+
+rpc_reply_from() {
+  local id="$1" rc="$2" file="$3"
+  if [[ "$rc" -eq 0 ]]; then
+    printf '%s\tok\t' "$id" >&9
+  else
+    printf '%s\terr\t' "$id" >&9
+    if [[ ! -s "$file" ]]; then
+      printf '%s\n' '{"error":"controller request failed"}' >&9
+      return 0
+    fi
+  fi
+  # Strip the trailing newline request/fetch_bundle may omit or include, then
+  # terminate the rpc line. `tr` is far cheaper than bash substitutions here.
+  tr -d '\n' < "$file" >&9
+  printf '\n' >&9
+}
+
+rpc_handle() {
+  local id="$1" cmd="$2" path="${3:-}" body="${4:-}"
+  local rc=0 tmp
+  tmp="${RPC_TMP}/reply"
+  case "$cmd" in
+    ping)
+      rpc_emit "$id" ok '{}'
+      return 0
+      ;;
+    endpoint)
+      rpc_emit "$id" ok "$(printf '{"transport":%s,"target":%s,"source":%s,"secret":%s}' \
+        "$([[ -n "$SOCKET" ]] && printf '"unix"' || printf '"tcp"')" \
+        "$(json_string "${SOCKET:-$ADDRESS}")" \
+        "$(json_string "$SOURCE")" \
+        "$([[ -n "$SECRET" ]] && printf 'true' || printf 'false')")"
+      return 0
+      ;;
+    status) fetch_bundle 0 >"$tmp" || rc=$? ;;
+    core) fetch_bundle 1 >"$tmp" || rc=$? ;;
+    get) request GET "$path" >"$tmp" || rc=$? ;;
+    delete) request DELETE "$path" >"$tmp" || rc=$? ;;
+    put) request PUT "$path" "$body" >"$tmp" || rc=$? ;;
+    patch) request PATCH "$path" "$body" >"$tmp" || rc=$? ;;
+    post) request POST "$path" "$body" >"$tmp" || rc=$? ;;
+    stream)
+      rpc_start_stream "$path"
+      rpc_emit "$id" ok '{}'
+      return 0
+      ;;
+    stopstream)
+      rpc_stop_stream "$path"
+      rpc_emit "$id" ok '{}'
+      return 0
+      ;;
+    *)
+      rpc_emit "$id" err '{"error":"unknown rpc command"}'
+      return 0
+      ;;
+  esac
+  if [[ "$rc" -ne 0 ]]; then
+    resolve
+  fi
+  rpc_reply_from "$id" "$rc" "$tmp"
+}
+
+rpc_loop() {
+  RPC_MODE=1
+  exec 9>&1
+  RPC_TMP="$(mktemp -d)"
+  trap 'rm -rf "$RPC_TMP"' EXIT
+  resolve_api
+  rpc_emit event ready '{}'
+  local line id cmd rest path body
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" ]] && continue
+    id="${line%%$'\t'*}"
+    rest="${line#*$'\t'}"
+    [[ "$rest" != "$line" ]] || continue
+    cmd="${rest%%$'\t'*}"
+    path=""
+    body=""
+    if [[ "$rest" == *$'\t'* ]]; then
+      rest="${rest#*$'\t'}"
+      path="${rest%%$'\t'*}"
+      [[ "$rest" == *$'\t'* ]] && body="${rest#*$'\t'}"
+    fi
+    rpc_handle "$id" "$cmd" "$path" "$body"
+  done
+  local stream_path
+  for stream_path in "${!RPC_STREAMS[@]}"; do
+    rpc_stop_stream "$stream_path"
+  done
+}
+
 command="${1:-}"
 [[ $# -gt 0 ]] && shift
+
+case "$command" in
+  coreinfo|open-config|configinfo)
+    resolve
+    ;;
+  *)
+    resolve_api
+    ;;
+esac
 
 case "$command" in
   coreinfo)
@@ -785,6 +1107,10 @@ case "$command" in
       "$(json_string "${SOCKET:-$ADDRESS}")" \
       "$(json_string "$SOURCE")" \
       "$([[ -n "$SECRET" ]] && printf 'true' || printf 'false')"
+    ;;
+
+  rpc)
+    rpc_loop
     ;;
 
   get)    request GET "${1:?path required}" ;;

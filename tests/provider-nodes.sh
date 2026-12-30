@@ -93,7 +93,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(process.argv[2] + '/Service.qml', 'utf8');
 // Execute the shipped service methods rather than a separate merge algorithm.
 const methods = ['encode', 'setIfChanged', 'sameStringList', 'isGroupName',
-  'proxyFor', 'nodesOf', 'delayOf', 'applyCore', 'runNextTest', 'selectNode',
+  'proxyFor', 'nodesOf', 'delayOf', 'applyCore', 'ctlArgv', 'runNextTest', 'selectNode',
   'applySysproxy', 'maybeRefreshSysproxyPort', 'markDisconnected', 'setCaptureMode',
   'setSysproxy', 'setTun', 'applyTunEnabled', 'requestTunPreflight', 'applyTunPreflight',
   'applyConfigInfo', 'applyDnsInfo', 'applyManagedRuntimeInfo', 'syncManagedConfigInfo'];
@@ -184,7 +184,7 @@ function probe(node, group) {
   ctx.testProc.running = false;
   ctx.testQueue = [{name: node, group}];
   ctx.runNextTest();
-  return ctx.testProc.command[3];
+  return ctx.testProc.command[ctx.testProc.command.length - 1];
 }
 assert.ok(probe(name, false).startsWith('/providers/proxies/'
   + encodeURIComponent(providerName) + '/' + encodeURIComponent(name) + '/healthcheck?'));

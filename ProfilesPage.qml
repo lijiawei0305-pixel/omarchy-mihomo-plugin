@@ -295,6 +295,8 @@ Item {
     anchors.left: parent.left; anchors.right: parent.right; anchors.top: errorText.visible ? errorText.bottom : rule.bottom; anchors.bottom: globalConfiguration.top; anchors.bottomMargin: Style.space(12)
     anchors.topMargin: Style.space(14); clip: true; spacing: Style.space(8)
     model: root.svc ? root.svc.profiles : []
+    reuseItems: true
+    cacheBuffer: Style.space(160)
     delegate: Rectangle {
       required property var modelData
       width: ListView.view.width; height: modelData.lastError ? Style.space(82) : Style.space(64); radius: Style.cornerRadius
