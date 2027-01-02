@@ -89,9 +89,24 @@ has_tun_file_capabilities() {
   [[ "$admin" == true && "$raw" == true ]]
 }
 
+CONTROLLER_PROBED=""
+CONTROLLER_OK=false
+
 controller_ready() {
+  # status/setup probe once, then emit_status reuses the answer. wait_for_controller
+  # must still see a live result on every attempt, so the cache is opt-in.
+  if [[ "${CONTROLLER_CACHE:-}" == 1 && -n "$CONTROLLER_PROBED" ]]; then
+    [[ "$CONTROLLER_OK" == true ]]
+    return
+  fi
   [[ -x "$CTL" || -n "$(command -v "$CTL" 2>/dev/null || true)" ]] || return 1
-  "$CTL" get /version >/dev/null 2>&1
+  if "$CTL" get /version >/dev/null 2>&1; then
+    CONTROLLER_OK=true
+  else
+    CONTROLLER_OK=false
+  fi
+  CONTROLLER_PROBED=1
+  [[ "$CONTROLLER_OK" == true ]]
 }
 
 existing_system_service() {
@@ -185,6 +200,9 @@ write_service() {
 wait_for_controller() {
   local attempts="${MIHOMO_SETUP_ATTEMPTS:-24}"
   local i
+  # A start/restart must observe the controller coming up, not the earlier miss.
+  CONTROLLER_CACHE=""
+  CONTROLLER_PROBED=""
   for ((i = 0; i < attempts; i++)); do
     if controller_ready; then return 0; fi
     sleep 0.5
@@ -362,6 +380,7 @@ start_managed_core() {
 status() {
   local binary=""
   local system_unit=""
+  CONTROLLER_CACHE=1
   binary="$(binary_path 2>/dev/null || true)"
   if controller_ready; then
     emit_status "ready" "Mihomo is ready" "$binary" false
@@ -380,6 +399,7 @@ setup() {
   local binary=""
   local existing_result=0
   local system_unit=""
+  CONTROLLER_CACHE=1
   binary="$(binary_path 2>/dev/null || true)"
   if controller_ready; then
     emit_status "ready" "Using the existing Mihomo core" "$binary" false

@@ -30,17 +30,37 @@ Panel {
   readonly property bool connected: svc ? svc.connected : false
   readonly property string modeLabel: svc ? svc.modeLabel : "--"
 
-  readonly property var currentPage: page === "profiles" ? profilesPage
-    : page === "proxies" ? proxiesPage
-    : page === "config" ? configPage
-    : page === "connections" ? connectionsPage
-    : page === "rules" ? rulesPage
-    : page === "diagnostics" ? diagnosticsPage
+  property var visitedPages: ({ home: true })
+  property string pendingRuleDomain: ""
+  property string pendingRuleMatch: "domain-suffix"
+
+  readonly property var currentPage: page === "profiles" ? profilesLoader.item
+    : page === "proxies" ? proxiesLoader.item
+    : page === "config" ? configLoader.item
+    : page === "connections" ? connectionsLoader.item
+    : page === "rules" ? rulesLoader.item
+    : page === "diagnostics" ? diagnosticsLoader.item
     : homePage
 
   function showPage(target) {
     if (target !== "diagnostics" && pageOrder.indexOf(target) < 0) return
+    if (visitedPages[target] !== true) {
+      var next = {}
+      for (var key in visitedPages) next[key] = visitedPages[key]
+      next[target] = true
+      visitedPages = next
+    }
     if (page !== target) page = target
+  }
+
+  function openRulesForDomain(domain, matchType) {
+    pendingRuleDomain = String(domain || "")
+    pendingRuleMatch = String(matchType || "domain-suffix")
+    showPage("rules")
+    if (rulesLoader.item) {
+      rulesLoader.item.openAddForDomain(pendingRuleDomain, pendingRuleMatch)
+      pendingRuleDomain = ""
+    }
   }
 
   function scrollCurrent(amount) {
@@ -50,7 +70,17 @@ Panel {
   function cyclePage(direction) {
     var index = pageOrder.indexOf(page)
     if (index < 0) index = 0
-    page = pageOrder[(index + direction + pageOrder.length) % pageOrder.length]
+    showPage(pageOrder[(index + direction + pageOrder.length) % pageOrder.length])
+  }
+
+  onOpenedChanged: {
+    if (!opened) {
+      // Drop lazily created pages while the panel is closed so a later open
+      // only rebuilds Home until the user visits another tab again.
+      visitedPages = ({ home: true })
+    } else if (page !== "home") {
+      showPage(page)
+    }
   }
 
   implicitWidth: button.implicitWidth
@@ -325,63 +355,102 @@ Panel {
           fontFamily: root.fontFamily
         }
 
-        ProfilesPage {
-          id: profilesPage
+        Loader {
+          id: profilesLoader
           anchors.fill: parent
+          active: root.visitedPages.profiles === true
           visible: root.page === "profiles"
-          svc: root.svc
-          openRules: function() { root.showPage("rules") }
-          fg: root.fg
-          fontFamily: root.fontFamily
-        }
-
-        ProxiesPage {
-          id: proxiesPage
-          anchors.fill: parent
-          visible: root.page === "proxies"
-          svc: root.svc
-          fg: root.fg
-          fontFamily: root.fontFamily
-        }
-
-        ConfigPage {
-          id: configPage
-          anchors.fill: parent
-          visible: root.page === "config"
-          svc: root.svc
-          fg: root.fg
-          fontFamily: root.fontFamily
-        }
-
-        ConnectionsPage {
-          id: connectionsPage
-          anchors.fill: parent
-          visible: root.page === "connections"
-          svc: root.svc
-          addRuleForDomain: function(domain) {
-            root.showPage("rules")
-            rulesPage.openAddForDomain(domain, "domain-suffix")
+          sourceComponent: Component {
+            ProfilesPage {
+              anchors.fill: parent
+              svc: root.svc
+              openRules: function() { root.showPage("rules") }
+              fg: root.fg
+              fontFamily: root.fontFamily
+            }
           }
-          fg: root.fg
-          fontFamily: root.fontFamily
         }
 
-        DiagnosticsPage {
-          id: diagnosticsPage
+        Loader {
+          id: proxiesLoader
           anchors.fill: parent
+          active: root.visitedPages.proxies === true
+          visible: root.page === "proxies"
+          sourceComponent: Component {
+            ProxiesPage {
+              anchors.fill: parent
+              svc: root.svc
+              fg: root.fg
+              fontFamily: root.fontFamily
+            }
+          }
+        }
+
+        Loader {
+          id: configLoader
+          anchors.fill: parent
+          active: root.visitedPages.config === true
+          visible: root.page === "config"
+          sourceComponent: Component {
+            ConfigPage {
+              anchors.fill: parent
+              svc: root.svc
+              fg: root.fg
+              fontFamily: root.fontFamily
+            }
+          }
+        }
+
+        Loader {
+          id: connectionsLoader
+          anchors.fill: parent
+          active: root.visitedPages.connections === true
+          visible: root.page === "connections"
+          sourceComponent: Component {
+            ConnectionsPage {
+              anchors.fill: parent
+              svc: root.svc
+              addRuleForDomain: function(domain) { root.openRulesForDomain(domain, "domain-suffix") }
+              fg: root.fg
+              fontFamily: root.fontFamily
+            }
+          }
+        }
+
+        Loader {
+          id: diagnosticsLoader
+          anchors.fill: parent
+          active: root.visitedPages.diagnostics === true
           visible: root.page === "diagnostics"
-          svc: root.svc
-          fg: root.fg
-          fontFamily: root.fontFamily
+          sourceComponent: Component {
+            DiagnosticsPage {
+              anchors.fill: parent
+              svc: root.svc
+              fg: root.fg
+              fontFamily: root.fontFamily
+            }
+          }
         }
 
-        RulesPage {
-          id: rulesPage
+        Loader {
+          id: rulesLoader
           anchors.fill: parent
+          active: root.visitedPages.rules === true
           visible: root.page === "rules"
-          svc: root.svc
-          fg: root.fg
-          fontFamily: root.fontFamily
+          sourceComponent: Component {
+            RulesPage {
+              anchors.fill: parent
+              svc: root.svc
+              fg: root.fg
+              fontFamily: root.fontFamily
+            }
+          }
+          onLoaded: {
+            if (root.pendingRuleDomain !== "" && item) {
+              item.openAddForDomain(root.pendingRuleDomain, root.pendingRuleMatch)
+              root.pendingRuleDomain = ""
+            }
+          }
         }
 
         // This popup must live in the KeyboardPanel window. Keeping it on the

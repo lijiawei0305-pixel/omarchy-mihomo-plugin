@@ -258,6 +258,8 @@ Item {
         clip: true
         spacing: Style.space(6)
         model: root.allCustomRuleRows
+        reuseItems: true
+        cacheBuffer: Style.space(160)
 
         delegate: Rectangle {
           required property var modelData
@@ -628,12 +630,22 @@ Item {
           }
         }
 
-        Repeater {
+        ListView {
+          id: effectiveRulesList
+          width: parent.width
+          height: Math.min(root.effectiveRows.length * Style.space(42), Style.space(360))
+          visible: root.effectiveRows.length > 0
+          clip: true
+          spacing: Style.space(4)
           model: root.effectiveRows
+          reuseItems: true
+          cacheBuffer: Style.space(160)
+          boundsBehavior: Flickable.StopAtBounds
+          interactive: contentHeight > height
 
           delegate: Rectangle {
             required property var modelData
-            width: effectiveRulesCard.width - effectiveRulesCard.pad * 2
+            width: effectiveRulesList.width
             height: Style.space(38)
             radius: Style.cornerRadius
             color: Util.alpha(root.fg, 0.03)
